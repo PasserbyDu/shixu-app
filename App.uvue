@@ -1,5 +1,29 @@
 <script setup lang="uts">
+	import {
+		initCatalogFromStorage,
+		syncRemoteCatalog
+	} from '@/config/tools'
+	import {
+		ensureVisitorId,
+		flushAnalyticsEvents,
+		trackVisit
+	} from '@/utils/analytics'
 	import { toast } from '@/utils/toast'
+
+	// lifecycle
+	onLaunch(() => {
+		ensureVisitorId()
+		initCatalogFromStorage().then(() => {
+			syncRemoteCatalog()
+		})
+	})
+
+	onShow(() => {
+		ensureVisitorId()
+		trackVisit()
+		syncRemoteCatalog()
+		flushAnalyticsEvents()
+	})
 
 	// #ifdef APP-ANDROID || APP-HARMONY
 	let firstBackTime = 0

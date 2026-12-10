@@ -30,8 +30,17 @@
 			<view v-if="tools.length > 0" class="tool-grid">
 				<view v-for="tool in tools" :key="tool.id" class="tool-card" @click="openTool(tool)">
 					<view class="tool-icon">
-						<text v-if="tool.iconText.length > 0" class="text-[50rpx] leading-[60rpx]" :style="'color: ' + tool.color + ';'">{{ tool.iconText }}</text>
-						<UniIcons v-else-if="tool.icon.length > 0" :type="tool.icon" size="58rpx" :color="tool.color" />
+						<ToolIcon
+							:iconType="tool.iconType"
+							:iconValue="tool.iconValue"
+							:icon="tool.icon"
+							:iconText="tool.iconText"
+							:title="tool.title"
+							:color="tool.color"
+							iconSize="58rpx"
+							textSize="50rpx"
+							imageSize="56rpx"
+						/>
 					</view>
 					<text class="mt-[14rpx] text-[24rpx] font-medium text-center text-[#123352] leading-[34rpx]">{{ tool.title }}</text>
 					<text class="mt-[10rpx] text-[20rpx] text-center text-[#8196ad] leading-[30rpx]">{{ tool.summary }}</text>
@@ -58,8 +67,16 @@
 					@click="openToolCategory(category.id)"
 				>
 					<view class="category-icon">
-						<text v-if="category.id == 'development'" class="text-[38rpx] text-[#0096f7]">{ }</text>
-						<UniIcons v-else :type="category.icon" size="42rpx" :color="category.color" />
+						<ToolIcon
+							:iconType="category.iconType"
+							:iconValue="category.iconValue"
+							:icon="category.icon"
+							:title="category.title"
+							:color="category.color"
+							iconSize="42rpx"
+							textSize="36rpx"
+							imageSize="42rpx"
+						/>
 					</view>
 					<view class="flex flex-col flex-1 min-w-0">
 						<text class="text-[24rpx] font-medium text-[#1a3c5a] leading-[34rpx]">{{ category.title }}</text>
@@ -82,8 +99,17 @@
 				<view v-for="tool in recentTools" :key="tool.id" class="recent-row">
 					<view class="recent-entry" @click="openTool(tool)">
 						<view class="recent-icon" :style="'background-color: ' + tool.background + ';'">
-							<text v-if="tool.iconText.length > 0" class="text-[36rpx]" :style="'color: ' + tool.color + ';'">{{ tool.iconText }}</text>
-							<UniIcons v-else-if="tool.icon.length > 0" :type="tool.icon" size="42rpx" :color="tool.color" />
+							<ToolIcon
+								:iconType="tool.iconType"
+								:iconValue="tool.iconValue"
+								:icon="tool.icon"
+								:iconText="tool.iconText"
+								:title="tool.title"
+								:color="tool.color"
+								iconSize="42rpx"
+								textSize="36rpx"
+								imageSize="42rpx"
+							/>
 						</view>
 						<view class="recent-copy">
 							<view class="recent-title-row">
@@ -114,7 +140,13 @@
 	import { createPageShare, createTimelineShare, showPageShareMenu } from '@/utils/page-share.uts';
 	// #endif
 	import { computed, ref } from 'vue'
-	import { Tool, getToolCategories } from '@/config/tools'
+	import ToolIcon from '@/components/tool-icon/tool-icon.uvue'
+	import {
+		Tool,
+		ToolCategory,
+		getTool,
+		getToolCategories
+	} from '@/config/tools'
 	import {
 		ToolUsage,
 		FrequentToolUsage,
@@ -136,12 +168,26 @@
 	const activeRecentId = ref('')
 	const navBarInfo = getNavBarInfo()
 	const frequentUsages = ref<FrequentToolUsage[]>([])
-	const categories = getToolCategories()
 	const recentUsages = ref<ToolUsage[]>([])
-	const recentTools = ref<Tool[]>([])
 
 	// computed
-	const tools = computed(() : Tool[] => frequentUsages.value.slice(0, 4).map((item : FrequentToolUsage) : Tool => item.tool))
+	const categories = computed(() : ToolCategory[] => getToolCategories())
+	const tools = computed(() : Tool[] => {
+		const list : Tool[] = []
+		frequentUsages.value.slice(0, 4).forEach((item : FrequentToolUsage) => {
+			const latest = getTool(item.tool.id)
+			if (latest != null) list.push(latest)
+		})
+		return list
+	})
+	const recentTools = computed(() : Tool[] => {
+		const list : Tool[] = []
+		recentUsages.value.forEach((item : ToolUsage) => {
+			const latest = getTool(item.tool.id)
+			if (latest != null) list.push(latest)
+		})
+		return list
+	})
 	const heroStyle = computed(() : string => {
 		return 'padding-top: ' + (navBarInfo.statusBarHeightRpx + 14) + 'rpx;'
 	})
@@ -158,7 +204,7 @@
 		openToolCategory('all')
 	}
 	const openTool = (tool : Tool) => {
-		navigateToTool(tool)
+		navigateToTool(tool, 'home')
 	}
 	const clearHistory = async () => {
 		if (recentTools.value.length == 0) return toast('暂无使用记录')
@@ -168,7 +214,6 @@
 			toast('清理失败，请重试')
 			return
 		}
-		recentTools.value = []
 		recentUsages.value = []
 		activeRecentId.value = ''
 	}
@@ -182,7 +227,6 @@
 		try {
 			await removeToolUsage(id)
 			recentUsages.value = (await getRecentToolUsages()).slice(0, 5)
-			recentTools.value = recentUsages.value.map((item : ToolUsage) : Tool => item.tool)
 		} catch (error) {
 			toast('移除记录失败，请重试')
 			return
@@ -195,7 +239,6 @@
 		try {
 			frequentUsages.value = await getFrequentToolUsages()
 			recentUsages.value = (await getRecentToolUsages()).slice(0, 5)
-			recentTools.value = recentUsages.value.map((item : ToolUsage) : Tool => item.tool)
 			activeRecentId.value = ''
 		} catch (error) {
 			toast('读取使用记录失败，请重试')

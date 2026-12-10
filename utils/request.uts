@@ -138,10 +138,14 @@ const getErrorMessage = (error : any, defaultMessage : string) : string => {
  * 读取返回体中的 msg 提示文案，没有则用默认值。
  */
 const getResponseMessage = (responseData : any, defaultMessage : string) : string => {
-	if (responseData != null && responseData.msg != null && typeof responseData.msg == 'string') {
-		const msg = responseData.msg as string
-		if (msg.length > 0) {
-			return msg
+	if (responseData != null) {
+		if (responseData.msg != null && typeof responseData.msg == 'string') {
+			const msg = responseData.msg as string
+			if (msg.length > 0) return msg
+		}
+		if (responseData.message != null && typeof responseData.message == 'string') {
+			const message = responseData.message as string
+			if (message.length > 0) return message
 		}
 	}
 	return defaultMessage
@@ -219,8 +223,13 @@ export const clearRequestLoading = () => {
  * 读取返回体中的错误码（errorCode），不存在时返回空字符串。
  */
 const getErrorCode = (responseData : any) : string => {
-	if (responseData != null && responseData.errorCode != null && typeof responseData.errorCode == 'string') {
-		return responseData.errorCode as string
+	if (responseData != null) {
+		if (responseData.errorCode != null && typeof responseData.errorCode == 'string') {
+			return responseData.errorCode as string
+		}
+		if (responseData.code != null && typeof responseData.code == 'string') {
+			return responseData.code as string
+		}
 	}
 	return ''
 }
@@ -304,6 +313,17 @@ const createMethodOptions = (url : string, method : string, data : any = null, o
 }
 
 /**
+ * 拆包后端统一 JsonResult 信封（{ status, msg, errorCode, time, date, data }），
+ * 业务层在未设置 fullResponse 时直接拿到 data 载荷。
+ */
+const unwrapResponsePayload = (responseData : any) : any => {
+	if (responseData != null && typeof responseData == 'object' && typeof responseData.status == 'number' && responseData.data !== undefined) {
+		return responseData.data
+	}
+	return responseData
+}
+
+/**
  * 发起统一封装请求，处理地址拼接、请求头、token、loading、错误提示和未登录清理。
  */
 export const request = (options : any) : Promise<any> => {
@@ -347,23 +367,23 @@ export const request = (options : any) : Promise<any> => {
 			success: (response) => {
 				const businessStatus = getBusinessStatus(response)
 				const responseData : any = response.data
-				// 200 成功，数据在 data
-				if (businessStatus == 200) {
+				// 2xx 成功（以及开启 fullResponse 时的 304 缓存命中）
+				if ((businessStatus >= 200 && businessStatus < 300) || (fullResponse && businessStatus == 304)) {
 					if (fullResponse) {
 						resolve(response)
 						return
 					}
-					resolve(responseData)
+					resolve(unwrapResponsePayload(responseData))
 					return
 				}
-				// 401 未登录 / Token 失效：清登录态 + 提示 + 切换到我的页面（始终执行，与 showError 无关）
+				// 401 未登录 / Token 失效：仅需要账号登录态的接口执行全局登出跳转，匿名凭证请求直接交由业务处理
 				if (businessStatus == 401) {
-					handleAuthExpired()
+					if (needToken) handleAuthExpired()
 					reject(createBusinessError(businessStatus, responseData, getResponseMessage(responseData, '登录状态已失效，请重新登录')))
 					return
 				}
-				// 400 参数 / 校验 / 业务错误：提示 msg（校验错误 data 为 {字段:错误信息}）
-				if (businessStatus == 400) {
+				// 400 / 409 / 410 / 413 / 422 / 429 参数、校验、冲突或限流错误
+				if (businessStatus == 400 || businessStatus == 409 || businessStatus == 410 || businessStatus == 413 || businessStatus == 422 || businessStatus == 429) {
 					const message = getResponseMessage(responseData, '请求参数有误')
 					if (showError) showErrorToast(message)
 					reject(createBusinessError(businessStatus, responseData, message))
@@ -488,7 +508,7 @@ export const upload = (url : string, filePath : string, data : any = null, optio
 				const businessStatus = responseData != null && typeof responseData.status == 'number'
 					? responseData.status as number
 					: response.statusCode as number
-				if (businessStatus == 200) {
+				if (businessStatus >= 200 && businessStatus < 300) {
 					if (fullResponse) {
 						resolve({
 							statusCode: response.statusCode,
@@ -497,15 +517,15 @@ export const upload = (url : string, filePath : string, data : any = null, optio
 						})
 						return
 					}
-					resolve(responseData)
+					resolve(unwrapResponsePayload(responseData))
 					return
 				}
 				if (businessStatus == 401) {
-					handleAuthExpired()
-					reject(createBusinessError(businessStatus, responseData, getResponseMessage(responseData, '登录状态已失效，请重新登录')))
+					if (needToken) handleAuthExpired()
+					reject(createBusinessError(businessStatus, responseData, getResponseMessage(responseData, '上传凭证已失效，请重试')))
 					return
 				}
-				if (businessStatus == 400) {
+				if (businessStatus == 400 || businessStatus == 409 || businessStatus == 410 || businessStatus == 413 || businessStatus == 422 || businessStatus == 429) {
 					const message = getResponseMessage(responseData, '上传文件不符合要求')
 					if (showError) showErrorToast(message)
 					reject(createBusinessError(businessStatus, responseData, message))

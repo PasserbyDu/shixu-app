@@ -1,9 +1,28 @@
-import { Tool, getToolPath } from '@/config/tools'
+import {
+	Tool,
+	getToolPath,
+	isRegisteredBundlePath,
+	isRegisteredTabPath
+} from '@/config/tools'
+import {
+	markPendingNavigation,
+	trackToolClick
+} from '@/utils/analytics'
 import { toast } from '@/utils/toast'
 
-export const navigateToTool = (tool : Tool) => {
+export const navigateToTool = (tool : Tool, source : string = 'unknown') => {
+	trackToolClick(tool.id, source)
 	const path = getToolPath(tool.id)
 	if (path.length == 0) return toast(tool.title + '功能待接入')
+	if (!isRegisteredBundlePath(path)) return toast('当前版本暂未包含此页面，请升级后使用')
+	if (isRegisteredTabPath(path)) {
+		uni.switchTab({
+			url: path,
+			fail: () => toast('打开页面失败，请重试')
+		})
+		return
+	}
+	markPendingNavigation(tool.id, source)
 	uni.navigateTo({
 		url: path,
 		fail: () => {

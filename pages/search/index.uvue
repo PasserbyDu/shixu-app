@@ -51,6 +51,16 @@
 							<empty-state image="" description="暂无搜索记录" />
 						</view>
 						<text v-if="historyError.length > 0" class="history-error">{{ historyError }}</text>
+						<view v-if="recommendedTools.length > 0" class="mt-[36rpx]">
+							<view class="history-heading">
+								<text class="text-[30rpx] leading-[46rpx] font-medium text-[#233d50]">推荐工具</text>
+							</view>
+							<view class="history-tags">
+								<view v-for="tool in recommendedTools" :key="tool.id" class="history-tag" @click="openRecommended(tool)">
+									<text class="text-[26rpx] leading-[40rpx] text-[#233d50]">{{ tool.title }}</text>
+								</view>
+							</view>
+						</view>
 					</view>
 				</scroll-view>
 				<text class="initial-hint">输入关键词，快速找到需要的工具</text>
@@ -63,18 +73,17 @@
 				<text v-if="historyError.length > 0" class="result-history-error">{{ historyError }}</text>
 				<view v-for="result in results" :key="result.tool.id" class="result-card" @click="openResult(result)">
 					<view class="result-icon" :style="'background-color: ' + result.tool.background + ';'">
-						<text
-							v-if="result.tool.iconText.length > 0"
-							class="text-[42rpx] leading-[60rpx]"
-							:style="'color: ' + result.tool.color + ';'"
-						>{{ result.tool.iconText }}</text>
-						<UniIcons
-							v-else-if="result.tool.icon.length > 0"
-							:type="result.tool.icon"
-							size="46rpx"
+						<ToolIcon
+							:iconType="result.tool.iconType"
+							:iconValue="result.tool.iconValue"
+							:icon="result.tool.icon"
+							:iconText="result.tool.iconText"
+							:title="result.tool.title"
 							:color="result.tool.color"
+							iconSize="46rpx"
+							textSize="42rpx"
+							imageSize="52rpx"
 						/>
-						<text v-else class="text-[36rpx] leading-[54rpx] text-[#278dca]">{{ result.tool.title.slice(0, 1) }}</text>
 					</view>
 					<view class="result-copy">
 						<text class="result-title">{{ result.tool.title }}</text>
@@ -111,7 +120,13 @@
 	import { createPageShare, createTimelineShare, showPageShareMenu } from '@/utils/page-share.uts';
 	// #endif
 	import { computed, nextTick, ref } from 'vue';
-	import { getToolPath } from '@/config/tools';
+	import ToolIcon from '@/components/tool-icon/tool-icon.uvue';
+	import {
+		Tool,
+		getRecommendedToolIds,
+		getToolPath,
+		getToolsByIds
+	} from '@/config/tools';
 	import {
 		SEARCH_QUERY_LIMIT,
 		ToolSearchResult,
@@ -137,6 +152,7 @@
 	const query = computed((): string => cleanSearchQuery(keyword.value));
 	const queryError = computed((): string => query.value.length > SEARCH_QUERY_LIMIT ? '搜索内容最多60字，请缩短后重试' : '');
 	const results = computed((): ToolSearchResult[] => searchTools(query.value));
+	const recommendedTools = computed((): Tool[] => getToolsByIds(getRecommendedToolIds()));
 	// methods
 	const resetResultScroll = () => {
 		resultScrollTop.value = 1;
@@ -186,7 +202,12 @@
 		uni.hideKeyboard();
 		focused.value = false;
 		saveQuery(query.value);
-		navigateToTool(result.tool);
+		navigateToTool(result.tool, 'search');
+	};
+	const openRecommended = (tool: Tool) => {
+		uni.hideKeyboard();
+		focused.value = false;
+		navigateToTool(tool, 'search');
 	};
 	const clearHistory = async () => {
 		const revision = ++historyRevision;

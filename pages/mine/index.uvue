@@ -32,8 +32,17 @@
 			<view class="quick-panel">
 				<view v-for="tool in quickTools" :key="tool.id" class="quick-card" @click="openTool(tool)">
 					<view class="quick-icon" :style="'background-color: ' + tool.background + ';'">
-						<text v-if="tool.iconText.length > 0" class="text-[40rpx]" :style="'color: ' + tool.color + ';'">{{ tool.iconText }}</text>
-						<UniIcons v-else-if="tool.icon.length > 0" :type="tool.icon" size="44rpx" :color="tool.color" />
+						<ToolIcon
+							:iconType="tool.iconType"
+							:iconValue="tool.iconValue"
+							:icon="tool.icon"
+							:iconText="tool.iconText"
+							:title="tool.title"
+							:color="tool.color"
+							iconSize="44rpx"
+							textSize="40rpx"
+							imageSize="44rpx"
+						/>
 					</view>
 					<text class="mt-[18rpx] text-[24rpx] text-[#163856] leading-[34rpx]">{{ tool.shortTitle }}</text>
 				</view>
@@ -86,6 +95,7 @@
 	import { createPageShare, createTimelineShare, showPageShareMenu } from '@/utils/page-share.uts';
 	// #endif
 	import { computed, ref } from 'vue'
+	import ToolIcon from '@/components/tool-icon/tool-icon.uvue'
 	import { Tool, MINE_TOOL_IDS, getToolsByIds } from '@/config/tools'
 	import { FAVORITES_VIEW_KEY } from '@/config/toolbox'
 	import { removeStorageSync, setStorageSync } from '@/utils/storage'
@@ -110,7 +120,6 @@
 	const isHeaderFixed = ref(false)
 	const heroImageUrl = 'https://i.postimg.cc/63m37hFf/P05-profile-hero.png'
 	const navBarInfo = getNavBarInfo()
-	const quickTools = getToolsByIds(MINE_TOOL_IDS)
 	const menuGroups : MenuGroup[] = [
 		{
 			id: 'common', title: '常用功能',
@@ -131,6 +140,7 @@
 	]
 
 	// computed
+	const quickTools = computed(() : Tool[] => getToolsByIds(MINE_TOOL_IDS))
 	const heroStyle = computed(() : string => {
 		return 'padding-top: ' + (navBarInfo.statusBarHeightRpx + 16) + 'rpx;'
 	})
@@ -140,7 +150,7 @@
 
 	// methods
 	const openTool = (tool : Tool) => {
-		navigateToTool(tool)
+		navigateToTool(tool, 'mine')
 	}
 	const openFavorites = (view : string) => {
 		try {

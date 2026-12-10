@@ -1,0 +1,241 @@
+import { APP_VERSION } from '@/config/app'
+import {
+	STORAGE_EVENT_QUEUE_KEY,
+	STORAGE_VISITOR_ID_KEY
+} from '@/config/constants'
+import { HTTP_REQUEST_URL } from '@/config/request'
+import {
+	getCatalogVersion,
+	resolveCanonicalToolId
+} from '@/config/tools'
+import { sendEventsBatch } from '@/api/events'
+import {
+	getStorage,
+	getStorageSync,
+	setStorage,
+	setStorageSync
+} from '@/utils/storage'
+
+export type AnalyticsEvent = {
+	eventId : string
+	type : string
+	occurredAt : string
+	toolId : string | null
+	source : string
+	release : number
+	build : string
+}
+
+// data
+const MAX_QUEUE_SIZE = 1000
+const BATCH_LIMIT = 50
+const RETENTION_MS = 7 * 24 * 60 * 60 * 1000
+const ALLOWED_SOURCES : string[] = ['app', 'home', 'category', 'favorites', 'search', 'mine', 'share', 'direct', 'unknown']
+
+let queueSerial : Promise<void> = Promise.resolve()
+let flushing = false
+let retryTimer : ReturnType<typeof setTimeout> | undefined
+let backoffMs = 2000
+let pendingNavToolId = ''
+let pendingNavSource = ''
+let pendingNavAt = 0
+
+// methods
+const randomHex = (count : number) : string => {
+	const digits = '0123456789abcdef'
+	let out = ''
+	for (let i = 0; i < count; i++) {
+		out += digits.charAt(Math.floor(Math.random() * 16))
+	}
+	return out
+}
+
+export const generateUuidV4 = () : string => {
+	const variantDigits = '89ab'
+	const variant = variantDigits.charAt(Math.floor(Math.random() * 4))
+	return randomHex(8) + '-' + randomHex(4) + '-4' + randomHex(3) + '-' + variant + randomHex(3) + '-' + randomHex(12)
+}
+
+const isValidUuid = (value : string) : boolean => {
+	return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+}
+
+export const ensureVisitorId = () : string => {
+	const saved : any = getStorageSync(STORAGE_VISITOR_ID_KEY, '')
+	if (typeof saved == 'string' && isValidUuid(saved as string)) {
+		return (saved as string).toLowerCase()
+	}
+	const created = generateUuidV4()
+	try {
+		setStorageSync(STORAGE_VISITOR_ID_KEY, created)
+	} catch (_ : any) {}
+	return created
+}
+
+const normalizeSource = (source : string) : string => {
+	return ALLOWED_SOURCES.includes(source) ? source : 'unknown'
+}
+
+export const markPendingNavigation = (toolId : string, source : string) => {
+	pendingNavToolId = resolveCanonicalToolId(toolId)
+	pendingNavSource = normalizeSource(source)
+	pendingNavAt = Date.now()
+}
+
+export const consumeNavigationSource = (toolId : string) : string => {
+	const canonical = resolveCanonicalToolId(toolId)
+	if (pendingNavToolId == canonical && Date.now() - pendingNavAt < 15000) {
+		const matched = pendingNavSource
+		pendingNavToolId = ''
+		pendingNavSource = ''
+		pendingNavAt = 0
+		return matched
+	}
+	return 'share'
+}
+
+const pruneEvents = (items : AnalyticsEvent[]) : AnalyticsEvent[] => {
+	const cutoff = Date.now() - RETENTION_MS
+	const kept = items.filter((item : AnalyticsEvent) : boolean => {
+		const ts = Date.parse(item.occurredAt)
+		return Number.isFinite(ts) && ts >= cutoff
+	})
+	if (kept.length <= MAX_QUEUE_SIZE) return kept
+	return kept.slice(kept.length - MAX_QUEUE_SIZE)
+}
+
+const readQueue = async () : Promise<AnalyticsEvent[]> => {
+	try {
+		const raw : any = await getStorage(STORAGE_EVENT_QUEUE_KEY, '')
+		if (typeof raw != 'string' || (raw as string).length == 0) return []
+		const parsed : any = JSON.parse(raw as string)
+		if (!Array.isArray(parsed)) return []
+		const list : AnalyticsEvent[] = []
+		;(parsed as any[]).forEach((entry : any) => {
+			if (entry == null || typeof entry.eventId != 'string' || typeof entry.type != 'string' || typeof entry.occurredAt != 'string') return
+			list.push({
+				eventId: entry.eventId as string,
+				type: entry.type as string,
+				occurredAt: entry.occurredAt as string,
+				toolId: entry.toolId != null && typeof entry.toolId == 'string' ? entry.toolId as string : null,
+				source: typeof entry.source == 'string' ? entry.source as string : 'unknown',
+				release: typeof entry.release == 'number' ? entry.release as number : 0,
+				build: typeof entry.build == 'string' ? entry.build as string : APP_VERSION
+			})
+		})
+		return pruneEvents(list)
+	} catch (_ : any) {
+		return []
+	}
+}
+
+const writeQueue = async (items : AnalyticsEvent[]) => {
+	const pruned = pruneEvents(items)
+	try {
+		await setStorage(STORAGE_EVENT_QUEUE_KEY, pruned.length > 0 ? JSON.stringify(pruned) : '')
+	} catch (_ : any) {}
+}
+
+const enqueueSerial = (fn : () => Promise<void>) : Promise<void> => {
+	const next = queueSerial.then(fn)
+	queueSerial = next.catch(() => {})
+	return next
+}
+
+const scheduleRetry = () => {
+	if (retryTimer != null) return
+	const delay = backoffMs
+	backoffMs = Math.min(backoffMs * 2, 60000)
+	retryTimer = setTimeout(() => {
+		retryTimer = undefined
+		flushAnalyticsEvents()
+	}, delay)
+}
+
+export const flushAnalyticsEvents = () : Promise<void> => {
+	if (flushing || HTTP_REQUEST_URL.trim().length == 0) return Promise.resolve()
+	flushing = true
+	return (async () => {
+		try {
+			const visitorId = ensureVisitorId()
+			let hasMore = true
+			while (hasMore) {
+				let batch : AnalyticsEvent[] = []
+				await enqueueSerial(async () => {
+					const queue = await readQueue()
+					batch = queue.slice(0, BATCH_LIMIT)
+				})
+				if (batch.length == 0) {
+					backoffMs = 2000
+					return
+				}
+				const response : any = await sendEventsBatch(visitorId, batch)
+				const receipts : any[] = response != null && Array.isArray(response.results)
+					? response.results as any[]
+					: []
+				const removeIds : string[] = []
+				receipts.forEach((receipt : any, idx : number) => {
+					const status = receipt != null && typeof receipt.status == 'string' ? receipt.status as string : ''
+					if (status == 'accepted' || status == 'duplicate' || status == 'rejected') {
+						const id = receipt.eventId != null && typeof receipt.eventId == 'string'
+							? receipt.eventId as string
+							: (idx < batch.length ? batch[idx].eventId : '')
+						if (id.length > 0) removeIds.push(id)
+					}
+				})
+				if (removeIds.length == 0) {
+					batch.forEach((item : AnalyticsEvent) => removeIds.push(item.eventId))
+				}
+				await enqueueSerial(async () => {
+					const current = await readQueue()
+					const remaining = current.filter((item : AnalyticsEvent) : boolean => !removeIds.includes(item.eventId))
+					await writeQueue(remaining)
+					hasMore = remaining.length > 0
+				})
+				backoffMs = 2000
+			}
+		} catch (error : any) {
+			const statusCode = error != null && typeof error.statusCode == 'number' ? error.statusCode as number : 0
+			if (statusCode == 0 || statusCode == 429 || statusCode >= 500) {
+				scheduleRetry()
+			}
+		} finally {
+			flushing = false
+		}
+	})()
+}
+
+const recordEvent = (type : string, toolId : string | null, source : string) => {
+	ensureVisitorId()
+	const event : AnalyticsEvent = {
+		eventId: generateUuidV4(),
+		type,
+		occurredAt: new Date().toISOString(),
+		toolId: toolId != null ? resolveCanonicalToolId(toolId) : null,
+		source: normalizeSource(source),
+		release: getCatalogVersion(),
+		build: APP_VERSION
+	}
+	enqueueSerial(async () => {
+		const queue = await readQueue()
+		queue.push(event)
+		await writeQueue(queue)
+	}).then(() => {
+		flushAnalyticsEvents()
+	})
+}
+
+export const trackVisit = () => {
+	recordEvent('visit', null, 'app')
+}
+
+export const trackToolClick = (toolId : string, source : string = 'unknown') => {
+	if (toolId.trim().length == 0) return
+	recordEvent('tool_click', toolId, source)
+}
+
+export const trackToolOpen = (toolId : string, source : string = '') => {
+	if (toolId.trim().length == 0) return
+	const resolvedSource = source.length > 0 ? source : consumeNavigationSource(toolId)
+	recordEvent('tool_open', toolId, resolvedSource)
+}

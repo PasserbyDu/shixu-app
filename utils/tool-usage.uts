@@ -1,9 +1,10 @@
-import { Tool, getTool } from '@/config/tools'
+import { Tool, getTool, resolveCanonicalToolId } from '@/config/tools'
 import {
 	RECENT_HISTORY_CLEARED_KEY,
 	RECENT_TOOL_USAGE_KEY
 } from '@/config/toolbox'
 import { TOOL_USAGE_COUNTS_KEY } from '@/config/constants'
+import { trackToolOpen } from '@/utils/analytics'
 import { getStorage, getStorageSync, removeStorageSync, setStorage, setStorageSync } from '@/utils/storage'
 
 export type ToolUsage = {
@@ -88,9 +89,11 @@ const saveUsages = async (usages : ToolUsage[]) => {
 	await setStorage(RECENT_TOOL_USAGE_KEY, value)
 }
 
-export const recordToolUsage = (id : string) : Promise<void> => enqueueUsage(async () => {
-	const tool = getTool(id)
-	if (tool == null) return
+export const recordToolUsage = (id : string) : Promise<void> => {
+	trackToolOpen(resolveCanonicalToolId(id))
+	return enqueueUsage(async () => {
+		const tool = getTool(id)
+		if (tool == null) return
 	const recent = await readRecentUsages()
 	const counts = await readUsageCounts()
 	const usedAt = Date.now()
@@ -103,9 +106,10 @@ export const recordToolUsage = (id : string) : Promise<void> => enqueueUsage(asy
 		if (item.tool.id == tool.id || usages.length >= RECENT_LIMIT) return
 		usages.push(item)
 	})
-	await saveUsages(usages)
-	removeStorageSync(RECENT_HISTORY_CLEARED_KEY)
-})
+		await saveUsages(usages)
+		removeStorageSync(RECENT_HISTORY_CLEARED_KEY)
+	})
+}
 
 export const removeToolUsage = (id : string) : Promise<void> => enqueueUsage(async () => {
 	const recent = await readRecentUsages()

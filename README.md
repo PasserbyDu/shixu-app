@@ -27,7 +27,7 @@ Tailwind 已扫描整个 `subPackages/`，新增分类目录可直接复用现�
 
 ## 使用
 
-1. 在开发电脑上安装 Node.js `^22.18.0 || >=24.11.0`。在项目根目录安装样式依赖。macOS 按[原生依赖的架构说明](#macos-原生依赖的架构)选择安装命令，其它平台执行 `npm ci --include=optional`。用 HBuilderX `>=5.11` 导入本目录，通过 HBuilderX 运行和发布。
+1. 用 HBuilderX `>=5.11` 导入本目录，直接通过 HBuilderX 运行和发布即可。`vite.config.js` 在启动时会自动检查 `node_modules` 与当前系统/架构（macOS `x64`/`arm64`、Windows `x64`/`arm64`）是否匹配，缺失或不一致时会自动调用 HBuilderX 内置 Node 与 npm 安装依赖（详见[跨平台依赖自动安装](#跨平台依赖自动安装)）。
 2. 在 `manifest.json` 中为新项目获取自己的 uni-app AppID；开发微信小程序时填写自己的 `mp-weixin.appid`。按实际发布平台补齐签名、包名和发布配置。
 3. 项目名称、介绍及版本发布信息在 `manifest.json` 中维护；页面展示信息统一在 `config/app.uts` 中修改，版本展示需与 manifest 保持一致。
 4. 对接后端时在 `config/request.uts` 填写测试/生产接口地址，通过 `REQUEST_ENV` 切换环境；初始地址留空，工具会拒绝未配置根地址的相对路径请求。
@@ -74,27 +74,13 @@ Tailwind 已扫描整个 `subPackages/`，新增分类目录可直接复用现�
 - 不需要添加 Tailwind v3 的配置文件、`weapp-tw patch` 或其它安装补丁脚本，也不要重复注册 `@tailwindcss/postcss` 或 `@tailwindcss/vite`。
 - 新增自定义页面或组件目录时，同步调整 `@source` 和插件的本地样式匹配规则；样式隔离配置以项目实际需求为准。
 
-### macOS 原生依赖的架构
+### 跨平台依赖自动安装
 
-- **终端 Node.js** 安装在开发电脑上，用来执行 `npm`。已安装 `n` 的 Mac 可用 `n 22` 安装最新的 Node.js 22.x，再用 `node -v` 确认版本。HBuilderX 编译时使用自己的内置 Node.js。
-- **Tailwind CSS 和 Oxide** 由 `npm ci` 安装到项目根目录的 `node_modules`。Oxide 等原生依赖必须匹配 HBuilderX 内置 Node.js 的架构。Apple Silicon 上，终端 Node.js 可以是 `arm64`，HBuilderX 内置 Node.js 则可能是 `x64`。
+- **自动检测与安装**：`vite.config.js` 启动前会调用 `tools/ensure-deps.mjs`，对照 `package-lock.json` 检查直接依赖与当前 `process.platform` / `process.arch` 对应的原生包（如 `@tailwindcss/oxide-*`、`lightningcss-*`、`@oxc-parser/binding-*`、`@weapp-tailwindcss/native-*`）。
+- 首次拉取代码、依赖版本升级或架构不匹配（例如 Apple Silicon 上使用 Intel 版 HBuilderX）时，脚本会自动复用 HBuilderX 内置的 Node 与 `npm-cli.js` 执行 `npm ci --include=optional --cpu=<arch> --os=<platform>`，Mac 与 Windows 均无需手动安装。如需跳过自动检测，可设置环境变量 `SHIXU_SKIP_AUTO_DEPS=1`。
+- **请勿使用 `sudo npm install`**：若本机此前曾用 `sudo` 安装导致 `node_modules` 归属为 `root`，自动安装会因无权限删除旧目录而失败；先在项目目录执行一次 `sudo rm -rf node_modules` 后，再回到 HBuilderX 直接运行即可。
 - **Dart Sass 编译插件（`compile-dart-sass`）** 安装在 HBuilderX 中，用于编译项目的 SCSS。首次构建时若 HBuilderX 提示缺少该插件，等待它自动安装完成后再运行。也可在 HBuilderX 的「工具 → 插件安装」中安装。
-
-先查看实际用于构建的 HBuilderX Node.js 二进制架构。
-
-```sh
-file /Applications/HBuilderX.app/Contents/HBuilderX/plugins/node/node
-```
-
-如果显示 `x86_64`，在项目根目录执行以下命令。
-
-```sh
-npm ci --cpu=x64 --os=darwin --include=optional
-```
-
-如果显示 `arm64`，改用 `--cpu=arm64`。安装或新增依赖时，保留与 HBuilderX 架构匹配的 `--cpu`、`--os=darwin` 和 `--include=optional` 参数。
-
-如果看到 `could not load @tailwindcss/oxide`，检查 `node_modules` 中是否装有对应架构的原生包。`x86_64` 对应 `@tailwindcss/oxide-darwin-x64`，`arm64` 对应 `@tailwindcss/oxide-darwin-arm64`。按上述命令重装依赖后，停止当前运行任务，再重新编译。
+- 若因网络代理或离线环境需要手动安装，可在项目根目录按当前 HBuilderX 架构执行：`npm ci --include=optional --cpu=<x64|arm64> --os=<darwin|win32>`。
 
 ### 全局样式入口注意事项
 

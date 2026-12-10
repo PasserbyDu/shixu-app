@@ -18,9 +18,9 @@
 			</view>
 		</view>
 		<view class="local-promise">
-			<text class="promise-label">本地处理 · 数据不上传</text>
-			<text class="promise-title">你的工具数据，留在你的设备里</text>
-			<text class="promise-description">工具中的计算、转换与记录处理在当前设备完成。你输入的内容、选择的图片和文件，以及工具处理结果，不会上传或保存到我们的服务器。</text>
+			<text class="promise-label">本地处理 · 合规守护</text>
+			<text class="promise-title">你的工具处理结果，留在你的设备里</text>
+			<text class="promise-description">工具中的计算、转换与文档生成均在当前设备完成。图片工具选图后会临时上传至拾序自有服务执行内容安全检测，检测结束或最长 10 分钟到期后服务端立即删除临时原图，不长期留存。</text>
 		</view>
 		<view v-for="section in sections" :key="section.id" class="info-card">
 			<text class="card-title">{{ section.title }}</text>
@@ -59,8 +59,8 @@
 			id: 'privacy', title: '数据与隐私说明',
 			items: [
 				{
-					title: '工具处理内容不上传',
-					description: '文本、图片、文档和计算内容由设备本地处理，我们不在服务器留存这些处理内容，也不提供云端备份或跨设备同步。'
+					title: '工具本地处理与图片安全检测',
+					description: '文本、文档和计算内容由设备本地处理；图片压缩、转格式、取色、图片转 PDF 在选图后仅临时上传原图至拾序自有服务完成内容安全检测，检测终止或最多 10 分钟到期后自动清除临时文件，通过后的压缩、转换、取色与 PDF 生成均在本机执行，服务器不保存处理结果。'
 				},
 				{
 					title: '部分记录仅保存在本机',
@@ -72,7 +72,7 @@
 				},
 				{
 					title: '联网功能的说明',
-					description: '页面中的网络图片需要联网加载。你主动使用微信客服或分享时，发送的消息与分享内容由微信服务处理；请按需提供反馈内容。上述本地处理说明针对工具中的处理数据。'
+					description: '应用会在后台同步最新工具目录，并以本机随机生成的匿名访客标识统计页面访问与工具打开次数（不包含你的计算输入或文件内容）。你主动使用微信客服或分享时，发送的消息与分享内容由微信服务处理。'
 				}
 			]
 		},

@@ -1,0 +1,12 @@
+import { get } from '@/utils/request'
+
+export const getPublicCatalog = (build : string, etag : string = '') : Promise<any> => {
+	const header : any = {}
+	if (etag.length > 0) header['If-None-Match'] = etag
+	return get('/v1/catalog', { build }, {
+		needToken: false,
+		showError: false,
+		fullResponse: true,
+		header
+	})
+}

@@ -1,0 +1,39 @@
+import { del, get, post, upload } from '@/utils/request'
+
+export const createMediaCheckJob = (clientRequestId : string, toolId : string) : Promise<any> => {
+	return post('/v1/media-check/jobs', { clientRequestId, toolId }, {
+		needToken: false,
+		showError: false
+	})
+}
+
+export const uploadMediaCheckImage = (jobId : string, jobToken : string, filePath : string) : Promise<any> => {
+	return upload('/v1/media-check/jobs/' + jobId + '/image', filePath, null, {
+		needToken: false,
+		showError: false,
+		name: 'file',
+		header: {
+			'X-Job-Token': jobToken
+		}
+	})
+}
+
+export const getMediaCheckJobStatus = (jobId : string, jobToken : string) : Promise<any> => {
+	return get('/v1/media-check/jobs/' + jobId, null, {
+		needToken: false,
+		showError: false,
+		header: {
+			'X-Job-Token': jobToken
+		}
+	})
+}
+
+export const cancelMediaCheckJob = (jobId : string, jobToken : string) : Promise<any> => {
+	return del('/v1/media-check/jobs/' + jobId, null, {
+		needToken: false,
+		showError: false,
+		header: {
+			'X-Job-Token': jobToken
+		}
+	})
+}

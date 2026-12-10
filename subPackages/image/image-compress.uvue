@@ -14,7 +14,7 @@
 		</view>
 		<view class="local-processing-banner">
 			<UniIcons type="checkmarkempty" size="36rpx" color="#277ab8" />
-			<text class="banner-label">图片在本地处理，无需上传原图</text>
+			<text class="banner-label">图片临时上传完成安全检测后即自动删除，压缩在本机完成</text>
 		</view>
 		<view class="document-card">
 			<view class="card-heading"><text class="card-title">选择图片</text></view>
@@ -28,7 +28,11 @@
 			</view>
 			<view v-else class="document-empty" @click="chooseImage">
 				<UniIcons type="image" size="56rpx" color="#277ab8" />
-				<text class="empty-label">点击选择 JPG 或 PNG 图片</text>
+				<text class="empty-label">{{ checkProgress.length > 0 ? checkProgress : '点击选择 JPG 或 PNG 图片' }}</text>
+			</view>
+			<text v-if="source != null && checkProgress.length > 0" class="document-help">{{ checkProgress }}</text>
+			<view v-if="pendingFile != null && !busy" class="document-outline-button mt-[20rpx]" @click="retryCheck">
+				<text class="outline-label">重试图片安全检测</text>
 			</view>
 		</view>
 		<view class="document-card">
@@ -90,12 +94,19 @@
 		LocalMediaFile, chooseLocalImages, compressLocalImage, localFileSize,
 		formatFileSize, localOperationError, saveLocalImage
 	} from '@/utils/local-media'
+	import {
+		createImageSecurityChecker,
+		isRetryableImageCheckError
+	} from '@/utils/image-security'
 	import { recordToolUsage } from '@/utils/tool-usage'
 	import { toast } from '@/utils/toast'
 
 	// data
 	const isHeaderFixed = ref(false)
 	const source = ref<LocalMediaFile | null>(null)
+	const pendingFile = ref<LocalMediaFile | null>(null)
+	const pendingType = ref('')
+	const checkProgress = ref('')
 	const imageType = ref('')
 	const quality = ref(70)
 	const busy = ref(false)
@@ -103,6 +114,8 @@
 	const errorText = ref('')
 	const resultPath = ref('')
 	const resultSize = ref(0)
+	const securityChecker = createImageSecurityChecker('image')
+	let selectionSerial = 0
 	let disposed = false
 
 	// computed
@@ -127,32 +140,73 @@
 		errorText.value = localOperationError(error)
 		if (errorText.value.length > 0) toast(errorText.value)
 	}
+	const verifyAndApply = async (selected : LocalMediaFile, detectedType : string, reuse : boolean) => {
+		const currentSerial = ++selectionSerial
+		busy.value = true
+		errorText.value = ''
+		try {
+			const passed = await securityChecker.verifySingle(selected, reuse, (text : string) => {
+				if (!disposed && currentSerial == selectionSerial) checkProgress.value = text
+			})
+			if (disposed || currentSerial != selectionSerial || !passed) return
+			pendingFile.value = null
+			pendingType.value = ''
+			invalidateResult()
+			source.value = selected
+			imageType.value = detectedType == 'jpeg' ? 'jpg' : detectedType
+		} catch (error) {
+			if (disposed || currentSerial != selectionSerial) return
+			if (isRetryableImageCheckError(error)) {
+				pendingFile.value = selected
+				pendingType.value = detectedType
+			} else {
+				pendingFile.value = null
+				pendingType.value = ''
+			}
+			reportError(error)
+		} finally {
+			if (!disposed && currentSerial == selectionSerial) {
+				checkProgress.value = ''
+				busy.value = false
+			}
+		}
+	}
 	const chooseImage = async () => {
 		if (busy.value || saving.value) return
 		busy.value = true
 		errorText.value = ''
+		pendingFile.value = null
+		pendingType.value = ''
+		let selected : LocalMediaFile | null = null
+		let detectedType = ''
 		try {
 			const files = await chooseLocalImages(1)
-			if (disposed || files.length == 0) return
-			const selected = files[0]
-			if (selected.size > 20 * 1024 * 1024) throw new Error('单张图片不能超过 20 MB')
-			const type = await new Promise<string>((resolve, reject) => {
+			if (disposed || files.length == 0) {
+				busy.value = false
+				return
+			}
+			selected = files[0]
+			if (selected!.size > 20 * 1024 * 1024) throw new Error('单张图片不能超过 20 MB')
+			detectedType = await new Promise<string>((resolve, reject) => {
 				uni.getImageInfo({
-					src: selected.path,
+					src: selected!.path,
 					success: (info) => resolve((info.type ?? '').toLowerCase()),
 					fail: () => reject(new Error('无法读取图片，请重新选择'))
 				})
 			})
-			if (type != 'jpg' && type != 'jpeg' && type != 'png') throw new Error('请选择 JPG 或 PNG 图片，暂不支持此图片格式')
-			if (disposed) return
-			invalidateResult()
-			source.value = selected
-			imageType.value = type == 'jpeg' ? 'jpg' : type
+			if (detectedType != 'jpg' && detectedType != 'jpeg' && detectedType != 'png') {
+				throw new Error('请选择 JPG 或 PNG 图片，暂不支持此图片格式')
+			}
 		} catch (error) {
-			reportError(error)
-		} finally {
 			busy.value = false
+			reportError(error)
+			return
 		}
+		await verifyAndApply(selected!, detectedType, false)
+	}
+	const retryCheck = async () => {
+		if (busy.value || saving.value || pendingFile.value == null) return
+		await verifyAndApply(pendingFile.value!, pendingType.value, true)
 	}
 	const changeQuality = (event : UniSliderChangeEvent) => {
 		if (busy.value || saving.value) return
@@ -205,6 +259,8 @@
 	})
 	onUnload(() => {
 		disposed = true
+		selectionSerial++
+		securityChecker.cancelAll()
 	})
 
 	// 当前页面分享：只分享工具入口，不携带输入或本机数据。

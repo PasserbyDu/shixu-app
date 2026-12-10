@@ -35,8 +35,16 @@
 				<view v-for="group in visibleGroups" :key="group.id" class="tool-group">
 					<view class="group-heading">
 						<view class="group-icon">
-							<text v-if="group.id == 'development'" class="text-[38rpx] text-[#0096f7]">{ }</text>
-							<UniIcons v-else :type="group.icon" size="46rpx" color="#0096f7" />
+							<ToolIcon
+								:iconType="group.iconType"
+								:iconValue="group.iconValue"
+								:icon="group.icon"
+								:title="group.title"
+								:color="group.color"
+								iconSize="44rpx"
+								textSize="36rpx"
+								imageSize="42rpx"
+							/>
 						</view>
 						<text class="ml-[15rpx] text-[29rpx] font-bold text-[#143254]">{{ group.title }}</text>
 						<view class="group-count">
@@ -50,8 +58,17 @@
 					<view class="tool-grid">
 						<view v-for="tool in group.tools" :key="tool.id" class="tool-card" @click="openTool(tool)">
 							<view class="tool-icon" :style="'background-color: ' + tool.background + ';'">
-								<text v-if="tool.iconText.length > 0" class="text-[38rpx]" :style="'color: ' + tool.color + ';'">{{ tool.iconText }}</text>
-								<UniIcons v-else-if="tool.icon.length > 0" :type="tool.icon" size="44rpx" :color="tool.color" />
+								<ToolIcon
+									:iconType="tool.iconType"
+									:iconValue="tool.iconValue"
+									:icon="tool.icon"
+									:iconText="tool.iconText"
+									:title="tool.title"
+									:color="tool.color"
+									iconSize="44rpx"
+									textSize="38rpx"
+									imageSize="44rpx"
+								/>
 							</view>
 							<view class="tool-copy">
 								<text class="tool-title">{{ tool.title }}</text>
@@ -76,6 +93,7 @@
 	import { createPageShare, createTimelineShare, showPageShareMenu } from '@/utils/page-share.uts';
 	// #endif
 	import { computed, nextTick, ref } from 'vue'
+	import ToolIcon from '@/components/tool-icon/tool-icon.uvue'
 	import {
 		Tool,
 		ToolCategory,
@@ -100,19 +118,22 @@
 	const filterScrollTarget = ref('')
 	const contentScrollTop = ref(0)
 	const navBarInfo = getNavBarInfo()
-	const filters : CategoryFilter[] = [{ id: 'all', title: '全部' }]
-	getToolCategories().forEach((category : ToolCategory) => {
-		filters.push({ id: category.id, title: category.shortTitle })
-	})
-	const groups = getToolGroups()
-	const totalToolCount = getAllTools().length
 	const emptyDescription = '该分类工具待添加'
 
 	// computed
+	const filters = computed(() : CategoryFilter[] => {
+		const list : CategoryFilter[] = [{ id: 'all', title: '全部' }]
+		getToolCategories().forEach((category : ToolCategory) => {
+			list.push({ id: category.id, title: category.shortTitle })
+		})
+		return list
+	})
+	const groups = computed(() : ToolGroup[] => getToolGroups())
+	const totalToolCount = computed(() : number => getAllTools().length)
 	const heroStyle = computed(() : string => {
 		return 'padding-top: ' + (navBarInfo.statusBarHeightRpx + 20) + 'rpx;'
 	})
-	const visibleGroups = computed(() : ToolGroup[] => groups.filter((group : ToolGroup) : boolean => selectedCategory.value == 'all' || selectedCategory.value == group.id))
+	const visibleGroups = computed(() : ToolGroup[] => groups.value.filter((group : ToolGroup) : boolean => selectedCategory.value == 'all' || selectedCategory.value == group.id))
 
 	// methods
 	const resetContentScroll = () => {
@@ -129,13 +150,13 @@
 		resetContentScroll()
 	}
 	const openTool = (tool : Tool) => {
-		navigateToTool(tool)
+		navigateToTool(tool, 'category')
 	}
 
 	// lifecycle
 	onShow(() => {
 		const requested = consumeRequestedCategory()
-		if (requested.length == 0 || !filters.some((filter : CategoryFilter) : boolean => filter.id == requested)) return
+		if (requested.length == 0 || !filters.value.some((filter : CategoryFilter) : boolean => filter.id == requested)) return
 		selectCategory(requested)
 	})
 

@@ -1,0 +1,221 @@
+import { HTTP_REQUEST_URL } from '@/config/request'
+import {
+	cancelMediaCheckJob,
+	createMediaCheckJob,
+	getMediaCheckJobStatus,
+	uploadMediaCheckImage
+} from '@/api/media-check'
+import { LocalMediaFile } from '@/utils/local-media'
+
+export type ImageCheckBatchResult = {
+	passed : LocalMediaFile[]
+	rejectedNames : string[]
+}
+
+export class ImageCheckError extends Error {
+	retryable : boolean
+
+	constructor(message : string, retryable : boolean) {
+		super(message)
+		this.retryable = retryable
+	}
+}
+
+type ActiveJobContext = {
+	fileKey : string
+	requestId : string
+	jobId : string
+	jobToken : string
+	finished : boolean
+}
+
+// methods
+const generateRequestId = () : string => {
+	const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+	let result = 'sx_'
+	for (let i = 0; i < 32; i++) {
+		result += chars.charAt(Math.floor(Math.random() * chars.length))
+	}
+	return result
+}
+
+const waitMs = (ms : number) : Promise<void> => {
+	return new Promise<void>((resolve) => {
+		setTimeout(() => resolve(), ms)
+	})
+}
+
+export const isRetryableImageCheckError = (error : any) : boolean => {
+	return error instanceof ImageCheckError && (error as ImageCheckError).retryable
+}
+
+export const createImageSecurityChecker = (toolId : string) => {
+	// data
+	let sessionSerial = 0
+	const contexts = new Map<string, ActiveJobContext>()
+
+	// methods
+	const cancelActiveJobs = () => {
+		sessionSerial++
+		contexts.forEach((ctx : ActiveJobContext) => {
+			if (!ctx.finished && ctx.jobId.length > 0 && ctx.jobToken.length > 0) {
+				ctx.finished = true
+				cancelMediaCheckJob(ctx.jobId, ctx.jobToken).catch(() => {})
+			}
+		})
+	}
+
+	const resetContexts = () => {
+		cancelActiveJobs()
+		contexts.clear()
+	}
+
+	const checkSingleFile = async (
+		file : LocalMediaFile,
+		currentSession : number,
+		labelPrefix : string,
+		onProgress : ((text : string) => void) | null
+	) : Promise<string> => {
+		if (HTTP_REQUEST_URL.trim().length == 0) {
+			throw new ImageCheckError('未配置图片检测服务地址，请检查接口配置', false)
+		}
+		const fileKey = file.path + ':' + file.size
+		let ctx = contexts.get(fileKey)
+		if (ctx == null) {
+			ctx = {
+				fileKey,
+				requestId: generateRequestId(),
+				jobId: '',
+				jobToken: '',
+				finished: false
+			}
+			contexts.set(fileKey, ctx)
+		} else {
+			ctx.finished = false
+		}
+
+		onProgress?.(labelPrefix + '正在创建安全检测任务…')
+		try {
+			if (ctx.jobId.length == 0 || ctx.jobToken.length == 0) {
+				const created : any = await createMediaCheckJob(ctx.requestId, toolId)
+				if (currentSession != sessionSerial) return 'cancelled'
+				ctx.jobId = typeof created.jobId == 'string' ? created.jobId as string : ''
+				ctx.jobToken = typeof created.jobToken == 'string' ? created.jobToken as string : ''
+				if (ctx.jobId.length == 0 || ctx.jobToken.length == 0) {
+					throw new ImageCheckError('图片检测服务响应异常，请重试', true)
+				}
+			}
+
+			onProgress?.(labelPrefix + '正在执行图片内容安全检测…')
+			let state : any
+			try {
+				state = await uploadMediaCheckImage(ctx.jobId, ctx.jobToken, file.path)
+			} catch (uploadErr : any) {
+				const code = uploadErr != null && typeof uploadErr.statusCode == 'number' ? uploadErr.statusCode as number : 0
+				if (code == 410 || code == 409) {
+					// 旧任务已过期或状态变更，换新请求键自动重建一次
+					contexts.delete(fileKey)
+					ctx = {
+						fileKey,
+						requestId: generateRequestId(),
+						jobId: '',
+						jobToken: '',
+						finished: false
+					}
+					contexts.set(fileKey, ctx)
+					const recreated : any = await createMediaCheckJob(ctx.requestId, toolId)
+					if (currentSession != sessionSerial) return 'cancelled'
+					ctx.jobId = recreated.jobId as string
+					ctx.jobToken = recreated.jobToken as string
+					state = await uploadMediaCheckImage(ctx.jobId, ctx.jobToken, file.path)
+				} else if (code == 413 || code == 422) {
+					ctx.finished = true
+					const msg = uploadErr != null && typeof uploadErr.message == 'string' ? uploadErr.message as string : '图片格式不受支持'
+					throw new ImageCheckError(msg, false)
+				} else {
+					throw new ImageCheckError('图片检测上传失败，请检查网络后点击重试', true)
+				}
+			}
+
+			let attempts = 0
+			while (currentSession == sessionSerial && attempts < 35) {
+				const status = state != null && typeof state.status == 'string' ? state.status as string : ''
+				if (status == 'passed') {
+					ctx.finished = true
+					return 'passed'
+				}
+				if (status == 'rejected') {
+					ctx.finished = true
+					return 'rejected'
+				}
+				if (status == 'cancelled') {
+					ctx.finished = true
+					return 'cancelled'
+				}
+				if (status == 'expired') {
+					contexts.delete(fileKey)
+					throw new ImageCheckError('检测任务已超时过期，请点击重试', true)
+				}
+				if (status == 'failed') {
+					contexts.delete(fileKey)
+					throw new ImageCheckError('图片安全检测暂未完成，请点击重试', true)
+				}
+				const delay = state != null && typeof state.retryAfterMs == 'number' && (state.retryAfterMs as number) >= 200
+					? Math.min(state.retryAfterMs as number, 3000)
+					: 800
+				await waitMs(delay)
+				if (currentSession != sessionSerial) return 'cancelled'
+				state = await getMediaCheckJobStatus(ctx.jobId, ctx.jobToken)
+				attempts++
+			}
+			if (currentSession != sessionSerial) return 'cancelled'
+			throw new ImageCheckError('图片安全检测等待超时，请点击重试', true)
+		} catch (err : any) {
+			if (err instanceof ImageCheckError) throw err
+			throw new ImageCheckError('图片检测请求失败，请检查网络后点击重试', true)
+		}
+	}
+
+	const verifySingle = async (
+		file : LocalMediaFile,
+		reuseExisting : boolean = false,
+		onProgress : ((text : string) => void) | null = null
+	) : Promise<boolean> => {
+		if (!reuseExisting) resetContexts()
+		else cancelActiveJobs()
+		const currentSession = ++sessionSerial
+		const outcome = await checkSingleFile(file, currentSession, '', onProgress)
+		if (outcome == 'cancelled') return false
+		if (outcome == 'rejected') {
+			throw new ImageCheckError('所选图片未通过内容安全检测，请更换其他图片', false)
+		}
+		return outcome == 'passed'
+	}
+
+	const verifyBatch = async (
+		files : LocalMediaFile[],
+		reuseExisting : boolean = false,
+		onProgress : ((text : string) => void) | null = null
+	) : Promise<ImageCheckBatchResult> => {
+		if (!reuseExisting) resetContexts()
+		else cancelActiveJobs()
+		const currentSession = ++sessionSerial
+		const passed : LocalMediaFile[] = []
+		const rejectedNames : string[] = []
+		for (let i = 0; i < files.length; i++) {
+			if (currentSession != sessionSerial) return { passed: [], rejectedNames: [] }
+			const prefix = files.length > 1 ? '（' + (i + 1) + '/' + files.length + '）' : ''
+			const outcome = await checkSingleFile(files[i], currentSession, prefix, onProgress)
+			if (outcome == 'cancelled') return { passed: [], rejectedNames: [] }
+			if (outcome == 'rejected') rejectedNames.push(files[i].name)
+			else if (outcome == 'passed') passed.push(files[i])
+		}
+		return { passed, rejectedNames }
+	}
+
+	return {
+		verifySingle,
+		verifyBatch,
+		cancelAll: resetContexts
+	}
+}

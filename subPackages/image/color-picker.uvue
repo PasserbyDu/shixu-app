@@ -16,7 +16,7 @@
 			</view>
 			<view class="color-privacy">
 				<UniIcons type="checkmarkempty" size="30rpx" color="#3186b2" />
-				<text class="privacy-label">本地取色，不上传图片</text>
+				<text class="privacy-label">临时上传完成安全检测后自动清除，本机采样取色</text>
 			</view>
 			<view v-if="source == null" class="discovery-card">
 				<view class="color-upload" @click="chooseImage">
@@ -27,14 +27,21 @@
 					</empty-state>
 				</view>
 				<view class="discovery-primary upload-button" :class="{ 'is-disabled': busy }" @click="chooseImage">
-					<text class="primary-label">{{ busy ? '正在读取图片…' : '从相册选择图片' }}</text>
+					<text class="primary-label">{{ busy ? (checkProgress.length > 0 ? checkProgress : '正在读取图片…') : '从相册选择图片' }}</text>
+				</view>
+				<view v-if="pendingFile != null && !busy" class="discovery-primary upload-button" @click="retryCheck">
+					<text class="primary-label">重试安全检测</text>
 				</view>
 				<text class="discovery-note">支持 JPG、PNG、WebP · 单张不超过20 MB</text>
 			</view>
 			<view v-else class="discovery-card image-card">
 				<view class="discovery-row">
 					<text class="image-name">{{ source!.name }}</text>
-					<text class="discovery-link" @click="chooseImage">{{ busy ? '正在读取…' : '更换图片' }}</text>
+					<text class="discovery-link" @click="chooseImage">{{ busy ? (checkProgress.length > 0 ? checkProgress : '正在读取…') : '更换图片' }}</text>
+				</view>
+				<view v-if="pendingFile != null && !busy" class="discovery-row">
+					<text class="discovery-note">上次检测未完成</text>
+					<text class="discovery-link" @click="retryCheck">点击重试安全检测</text>
 				</view>
 				<view
 					id="color-stage"
@@ -178,6 +185,10 @@
 	// #endif
 	import { computed, ref, shallowRef } from 'vue';
 	import { LocalMediaFile, localOperationError } from '@/utils/local-media';
+	import {
+		createImageSecurityChecker,
+		isRetryableImageCheckError
+	} from '@/utils/image-security';
 	import { chooseFormatImage, readFormatImageInfo } from '@/subPackages/image/utils/image-format.uts';
 	import {
 		PickedColor,
@@ -205,8 +216,12 @@
 	};
 	const isHeaderFixed = ref(false);
 	const source = ref<LocalMediaFile | null>(null),
+		pendingFile = ref<LocalMediaFile | null>(null),
+		checkProgress = ref(''),
 		currentColor = ref<PickedColor | null>(null),
 		detailColor = ref<PickedColor | null>(null);
+	const securityChecker = createImageSecurityChecker('color-picker');
+	let selectionSerial = 0;
 	const detailPopup = ref<PopupRef | null>(null),
 		busy = ref(false),
 		errorText = ref('');
@@ -297,22 +312,18 @@
 		currentColor.value = pixelColor(pixels.value!, pickedX.value, pickedY.value);
 		pointSelected.value = true;
 	};
-	const chooseImage = async () => {
-		if (busy.value) return;
+	const verifyAndLoadColorImage = async (file: LocalMediaFile, reuse: boolean) => {
+		const currentSerial = ++selectionSerial;
 		busy.value = true;
 		errorText.value = '';
-		dragging.value = false;
-		queryVersion++;
 		try {
-			const files = await chooseFormatImage();
-			if (disposed || files.length == 0) return;
-			const file = files[0];
-			if (file.size > 20 * 1024 * 1024) throw new Error('请选择20 MB以内的图片');
-			const info = await readFormatImageInfo(file.path);
-			if (disposed) return;
-			if (info.type.length > 0 && !['jpg', 'png', 'webp'].includes(info.type)) throw new Error('请选择 JPG、PNG 或 WebP 图片');
+			const passed = await securityChecker.verifySingle(file, reuse, (text: string) => {
+				if (!disposed && currentSerial == selectionSerial) checkProgress.value = text;
+			});
+			if (disposed || currentSerial != selectionSerial || !passed) return;
 			const image = await engine.read(file.path);
-			if (disposed) return;
+			if (disposed || currentSerial != selectionSerial) return;
+			pendingFile.value = null;
 			pixels.value = image;
 			source.value = file;
 			palette.value = image.palette;
@@ -321,10 +332,49 @@
 			selectPixel(Math.floor(image.width / 2), Math.floor(image.height / 2));
 			remember();
 		} catch (exception) {
-			if (!disposed) errorText.value = localOperationError(exception);
+			if (disposed || currentSerial != selectionSerial) return;
+			if (isRetryableImageCheckError(exception)) pendingFile.value = file;
+			else pendingFile.value = null;
+			errorText.value = localOperationError(exception);
+			if (errorText.value.length > 0) toast(errorText.value);
 		} finally {
-			if (!disposed) busy.value = false;
+			if (!disposed && currentSerial == selectionSerial) {
+				checkProgress.value = '';
+				busy.value = false;
+			}
 		}
+	};
+	const chooseImage = async () => {
+		if (busy.value) return;
+		busy.value = true;
+		errorText.value = '';
+		pendingFile.value = null;
+		dragging.value = false;
+		queryVersion++;
+		let file: LocalMediaFile | null = null;
+		try {
+			const files = await chooseFormatImage();
+			if (disposed || files.length == 0) {
+				busy.value = false;
+				return;
+			}
+			file = files[0];
+			if (file!.size > 20 * 1024 * 1024) throw new Error('请选择20 MB以内的图片');
+			const info = await readFormatImageInfo(file!.path);
+			if (disposed) return;
+			if (info.type.length > 0 && !['jpg', 'png', 'webp'].includes(info.type)) throw new Error('请选择 JPG、PNG 或 WebP 图片');
+		} catch (exception) {
+			if (!disposed) {
+				busy.value = false;
+				errorText.value = localOperationError(exception);
+			}
+			return;
+		}
+		await verifyAndLoadColorImage(file!, false);
+	};
+	const retryCheck = async () => {
+		if (busy.value || pendingFile.value == null) return;
+		await verifyAndLoadColorImage(pendingFile.value!, true);
 	};
 	const sampleTouch = () => {
 		const rect = stageRect.value;
@@ -427,6 +477,8 @@
 	onHide(() => touchCancel());
 	onUnload(() => {
 		disposed = true;
+		selectionSerial++;
+		securityChecker.cancelAll();
 		queryVersion++;
 		engine.dispose();
 		pixels.value = null;

@@ -1,0 +1,8 @@
+import { post } from '@/utils/request'
+
+export const sendEventsBatch = (visitorId : string, events : any[]) : Promise<any> => {
+	return post('/v1/events/batch', { visitorId, events }, {
+		needToken: false,
+		showError: false
+	})
+}

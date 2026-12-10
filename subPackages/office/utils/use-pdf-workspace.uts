@@ -1,6 +1,10 @@
 import { computed, ref } from 'vue'
 import { onLoad, onUnload } from '@dcloudio/uni-app'
 import { LocalMediaFile, chooseLocalImages, localOperationError } from '@/utils/local-media'
+import {
+	createImageSecurityChecker,
+	isRetryableImageCheckError
+} from '@/utils/image-security'
 import { toast } from '@/utils/toast'
 import { recordToolUsage } from '@/utils/tool-usage'
 import { PdfOutput, choosePdfFiles, generatePdf, discardPdf, supportsLocalPdf, pdfPlatformNote } from './pdf-service'
@@ -8,13 +12,19 @@ import { PdfOutput, choosePdfFiles, generatePdf, discardPdf, supportsLocalPdf, p
 export const usePdfWorkspace = (toolId : string) => {
 	// data
 	const files = ref<LocalMediaFile[]>([])
+	const pendingImages = ref<LocalMediaFile[]>([])
+	const pendingReplace = ref(false)
+	const checkProgress = ref('')
 	const output = ref<PdfOutput | null>(null)
 	const busy = ref(false)
 	const errorText = ref('')
+	const securityChecker = createImageSecurityChecker(toolId)
+	let selectionSerial = 0
 	let disposed = false
 
 	// computed
 	const totalPages = computed(() : number => files.value.reduce((sum : number, file : LocalMediaFile) : number => sum + file.pages, 0))
+	const canRetryCheck = computed(() : boolean => pendingImages.value.length > 0 && !busy.value)
 
 	// methods
 	const clearOutput = () => {
@@ -32,6 +42,49 @@ export const usePdfWorkspace = (toolId : string) => {
 		if (disposed) return
 		busy.value = value
 	}
+	const verifyAndCommitImages = async (selected : LocalMediaFile[], replace : boolean, reuse : boolean) => {
+		const currentSerial = ++selectionSerial
+		busy.value = true
+		errorText.value = ''
+		try {
+			const baseList = replace ? [] : files.value
+			const checkTotal = baseList.reduce((sum : number, file : LocalMediaFile) : number => sum + file.size, 0)
+				+ selected.reduce((sum : number, file : LocalMediaFile) : number => sum + file.size, 0)
+			if (checkTotal > 30 * 1024 * 1024) throw new Error('单次处理文件总大小不能超过 30 MB')
+			for (let i = 0; i < selected.length; i++) {
+				if (selected[i].size > 20 * 1024 * 1024) throw new Error('单张图片不能超过 20 MB')
+			}
+
+			const batchResult = await securityChecker.verifyBatch(selected, reuse, (text : string) => {
+				if (!disposed && currentSerial == selectionSerial) checkProgress.value = text
+			})
+			if (disposed || currentSerial != selectionSerial) return
+			pendingImages.value = []
+			if (batchResult.passed.length > 0) {
+				clearOutput()
+				files.value = baseList.concat(batchResult.passed)
+			}
+			if (batchResult.rejectedNames.length > 0) {
+				const msg = '未通过安全检测已拦截：' + batchResult.rejectedNames.join('、')
+				errorText.value = msg
+				toast(msg)
+			}
+		} catch (error) {
+			if (disposed || currentSerial != selectionSerial) return
+			if (isRetryableImageCheckError(error)) {
+				pendingImages.value = selected
+				pendingReplace.value = replace
+			} else {
+				pendingImages.value = []
+			}
+			reportError(error)
+		} finally {
+			if (!disposed && currentSerial == selectionSerial) {
+				checkProgress.value = ''
+				busy.value = false
+			}
+		}
+	}
 	const selectFiles = async (images : boolean, replace : boolean = false) => {
 		if (busy.value) return
 		if (!supportsLocalPdf()) return toast(pdfPlatformNote())
@@ -40,8 +93,25 @@ export const usePdfWorkspace = (toolId : string) => {
 		if (remaining <= 0) return toast('最多选择 ' + limit + ' 份文件，请先移除部分文件')
 		busy.value = true
 		errorText.value = ''
+		pendingImages.value = []
+		if (images) {
+			let selectedImages : LocalMediaFile[] = []
+			try {
+				selectedImages = await chooseLocalImages(remaining)
+			} catch (error) {
+				busy.value = false
+				reportError(error)
+				return
+			}
+			if (disposed || selectedImages.length == 0) {
+				busy.value = false
+				return
+			}
+			await verifyAndCommitImages(selectedImages, replace, false)
+			return
+		}
 		try {
-			const selected = images ? await chooseLocalImages(remaining) : await choosePdfFiles(remaining)
+			const selected = await choosePdfFiles(remaining)
 			if (disposed || selected.length == 0) return
 			const next = replace ? selected : files.value.concat(selected)
 			const totalSize = next.reduce((sum : number, file : LocalMediaFile) : number => sum + file.size, 0)
@@ -55,6 +125,10 @@ export const usePdfWorkspace = (toolId : string) => {
 		} finally {
 			busy.value = false
 		}
+	}
+	const retryImageCheck = async () => {
+		if (busy.value || pendingImages.value.length == 0) return
+		await verifyAndCommitImages(pendingImages.value.slice(), pendingReplace.value, true)
 	}
 	const reorderFiles = (from : number, to : number) => {
 		if (busy.value || from == to || from < 0 || to < 0 || from >= files.value.length || to >= files.value.length) return
@@ -97,7 +171,25 @@ export const usePdfWorkspace = (toolId : string) => {
 	})
 	onUnload(() => {
 		disposed = true
+		selectionSerial++
+		securityChecker.cancelAll()
 		clearOutput()
 	})
-	return { files, output, busy, errorText, totalPages, clearOutput, selectFiles, reorderFiles, removeFile, run, reportError, setExporting }
+	return {
+		files,
+		output,
+		busy,
+		errorText,
+		checkProgress,
+		canRetryCheck,
+		totalPages,
+		clearOutput,
+		selectFiles,
+		retryImageCheck,
+		reorderFiles,
+		removeFile,
+		run,
+		reportError,
+		setExporting
+	}
 }

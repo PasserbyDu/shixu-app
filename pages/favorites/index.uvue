@@ -47,10 +47,17 @@
 					</view>
 					<view class="tool-entry" @click="handleToolClick(tool)">
 						<view class="tool-icon" :style="'background-color: ' + tool.background + ';'">
-							<text v-if="tool.iconText.length > 0" class="text-[42rpx]" :style="'color: ' + tool.color + ';'">
-								{{ tool.iconText }}
-							</text>
-							<UniIcons v-else-if="tool.icon.length > 0" :type="tool.icon" size="46rpx" :color="tool.color" />
+							<ToolIcon
+								:iconType="tool.iconType"
+								:iconValue="tool.iconValue"
+								:icon="tool.icon"
+								:iconText="tool.iconText"
+								:title="tool.title"
+								:color="tool.color"
+								iconSize="46rpx"
+								textSize="42rpx"
+								imageSize="46rpx"
+							/>
 						</view>
 						<view class="tool-copy">
 							<text class="tool-title">{{ tool.title }}</text>
@@ -96,10 +103,17 @@
 				<view v-for="tool in recommendations" :key="tool.id" class="recommend-card">
 					<view class="recommend-entry" @click="openTool(tool)">
 						<view class="recommend-icon" :style="'background-color: ' + tool.background + ';'">
-							<text v-if="tool.iconText.length > 0" class="text-[42rpx]" :style="'color: ' + tool.color + ';'">
-								{{ tool.iconText }}
-							</text>
-							<UniIcons v-else-if="tool.icon.length > 0" :type="tool.icon" size="46rpx" :color="tool.color" />
+							<ToolIcon
+								:iconType="tool.iconType"
+								:iconValue="tool.iconValue"
+								:icon="tool.icon"
+								:iconText="tool.iconText"
+								:title="tool.title"
+								:color="tool.color"
+								iconSize="46rpx"
+								textSize="42rpx"
+								imageSize="46rpx"
+							/>
 						</view>
 						<text class="mt-[16rpx] text-[23rpx] font-bold text-[#143251] leading-[34rpx]">{{ tool.title }}</text>
 						<text class="recommend-summary">{{ tool.summary }}</text>
@@ -121,12 +135,19 @@
 	import { createPageShare, createTimelineShare, showPageShareMenu } from '@/utils/page-share.uts';
 	// #endif
 	import { computed, onMounted, ref } from 'vue'
+	import ToolIcon from '@/components/tool-icon/tool-icon.uvue'
+	import {
+		STORAGE_FAVORITES_INITIALIZED_KEY,
+		STORAGE_FAVORITE_IDS_KEY
+	} from '@/config/constants'
 	import {
 		Tool,
-		DEFAULT_FAVORITE_IDS,
-		RECOMMENDED_TOOL_IDS,
 		getAllTools,
-		getToolsByIds
+		getDefaultFavoriteIds,
+		getRecommendedToolIds,
+		getTool,
+		getToolsByIds,
+		resolveCanonicalToolId
 	} from '@/config/tools'
 	import { FAVORITES_VIEW_KEY } from '@/config/toolbox'
 	import { getStorageSync, removeStorageSync, setStorageSync } from '@/utils/storage'
@@ -140,7 +161,6 @@
 		id : string
 		title : string
 	}
-	const FAVORITE_IDS_KEY = 'shixu_favorite_tool_ids'
 	const isHeaderFixed = ref(false)
 	const heroImageUrl = 'https://i.postimg.cc/cHbHKcP3/P04-favorites-hero.png'
 	const navBarInfo = getNavBarInfo()
@@ -153,12 +173,8 @@
 		{ id: 'favorites', title: '我收藏的工具' },
 		{ id: 'recent', title: '最近使用' }
 	]
-	// 首次展示沿用设计稿收藏，之后以本机保存的收藏为准。
-	const defaultFavoriteIds = DEFAULT_FAVORITE_IDS.slice()
-	const favoriteIds = ref<string[]>(defaultFavoriteIds.slice())
-	const recentTools = ref<Tool[]>([])
-	const allTools = getAllTools()
-	const catalog = getToolsByIds(RECOMMENDED_TOOL_IDS.concat(allTools.map((tool : Tool) : string => tool.id)))
+	const favoriteIds = ref<string[]>([])
+	const recentIds = ref<string[]>([])
 
 	// computed
 	const heroStyle = computed(() : string => {
@@ -166,6 +182,18 @@
 	})
 	const favoriteTools = computed(() : Tool[] => {
 		return getToolsByIds(favoriteIds.value)
+	})
+	const recentTools = computed(() : Tool[] => {
+		const list : Tool[] = []
+		recentIds.value.forEach((id : string) => {
+			const tool = getTool(id)
+			if (tool != null) list.push(tool)
+		})
+		return list
+	})
+	const catalog = computed(() : Tool[] => {
+		const all = getAllTools()
+		return getToolsByIds(getRecommendedToolIds().concat(all.map((tool : Tool) : string => tool.id)))
 	})
 	const displayTools = computed(() : Tool[] => {
 		return activeTab.value == 'favorites' ? favoriteTools.value : recentTools.value
@@ -176,10 +204,10 @@
 			: '共 ' + recentTools.value.length + ' 条记录'
 	})
 	const allSelected = computed(() : boolean => {
-		return favoriteIds.value.length > 0 && selectedIds.value.length == favoriteIds.value.length
+		return favoriteTools.value.length > 0 && selectedIds.value.length == favoriteTools.value.length
 	})
 	const recommendations = computed(() : Tool[] => {
-		const candidates = catalog.filter((tool : Tool) : boolean => {
+		const candidates = catalog.value.filter((tool : Tool) : boolean => {
 			return !favoriteIds.value.includes(tool.id)
 		})
 		const result : Tool[] = []
@@ -194,8 +222,9 @@
 	// methods
 	const saveFavorites = (ids : string[]) : boolean => {
 		try {
-			// 仅同步保存少量工具 ID 字符串，不存储工具列表对象。
-			setStorageSync(FAVORITE_IDS_KEY, ids.join(','))
+			// 仅同步保存少量工具 ID 字符串，并标记已完成首次初始化（清空后保持为空）。
+			setStorageSync(STORAGE_FAVORITE_IDS_KEY, ids.join(','))
+			setStorageSync(STORAGE_FAVORITES_INITIALIZED_KEY, '1')
 			favoriteIds.value = ids
 			selectedIds.value = []
 			activeMoreId.value = ''
@@ -225,7 +254,7 @@
 		selectedIds.value = selectedIds.value.concat([id])
 	}
 	const toggleSelectAll = () => {
-		selectedIds.value = allSelected.value ? [] : favoriteIds.value.slice()
+		selectedIds.value = allSelected.value ? [] : favoriteTools.value.map((tool : Tool) : string => tool.id)
 	}
 	const removeSelected = () => {
 		if (selectedIds.value.length == 0) return toast('请先选择工具')
@@ -255,7 +284,7 @@
 		uni.switchTab({ url: '/pages/category/index' })
 	}
 	const openTool = (tool : Tool) => {
-		navigateToTool(tool)
+		navigateToTool(tool, 'favorites')
 	}
 	const handleToolClick = (tool : Tool) => {
 		if (isManaging.value) {
@@ -269,7 +298,7 @@
 	onShow(async () => {
 		try {
 			const usages = await getRecentToolUsages()
-			recentTools.value = usages.map((item : ToolUsage) : Tool => item.tool)
+			recentIds.value = usages.map((item : ToolUsage) : string => item.tool.id)
 			const requested : any = getStorageSync(FAVORITES_VIEW_KEY, '')
 			if (requested != 'favorites' && requested != 'recent') return
 			switchSegment(requested as string)
@@ -281,10 +310,28 @@
 
 	onMounted(() => {
 		try {
-			const saved : any = getStorageSync(FAVORITE_IDS_KEY, defaultFavoriteIds.join(','))
-			if (typeof saved != 'string') return
-			favoriteIds.value = getToolsByIds((saved as string).split(',')).map((tool : Tool) : string => tool.id)
+			const initialized : any = getStorageSync(STORAGE_FAVORITES_INITIALIZED_KEY, '')
+			const saved : any = getStorageSync(STORAGE_FAVORITE_IDS_KEY, '__UNSET__')
+			if (initialized != '1' && saved == '__UNSET__') {
+				const preset = getDefaultFavoriteIds()
+				setStorageSync(STORAGE_FAVORITE_IDS_KEY, preset.join(','))
+				setStorageSync(STORAGE_FAVORITES_INITIALIZED_KEY, '1')
+				favoriteIds.value = preset
+				return
+			}
+			setStorageSync(STORAGE_FAVORITES_INITIALIZED_KEY, '1')
+			if (typeof saved != 'string' || (saved as string).length == 0 || saved == '__UNSET__') {
+				favoriteIds.value = []
+				return
+			}
+			const parsed : string[] = []
+			;(saved as string).split(',').forEach((raw : string) => {
+				const id = resolveCanonicalToolId(raw.trim())
+				if (id.length > 0 && !parsed.includes(id)) parsed.push(id)
+			})
+			favoriteIds.value = parsed
 		} catch (error) {
+			favoriteIds.value = getDefaultFavoriteIds()
 			toast('读取收藏失败，暂展示默认收藏')
 		}
 	})

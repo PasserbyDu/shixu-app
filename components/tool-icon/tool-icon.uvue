@@ -1,0 +1,118 @@
+<template>
+	<view class="tool-icon-host">
+		<image
+			v-if="showRemoteImage"
+			class="remote-icon"
+			:style="imageStyle"
+			:src="resolvedUrl"
+			mode="aspectFit"
+			@error="handleImageError"
+		/>
+		<text
+			v-else-if="displayText.length > 0"
+			:style="textStyle"
+		>{{ displayText }}</text>
+		<UniIcons
+			v-else-if="builtinName.length > 0"
+			:type="builtinName"
+			:size="iconSize"
+			:color="color"
+		/>
+		<text
+			v-else
+			:style="textStyle"
+		>{{ fallbackLetter }}</text>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { computed, ref, watch } from 'vue'
+	import { resolveAssetImageUrl } from '@/config/tools'
+
+	const props = withDefaults(defineProps<{
+		iconType?: string
+		iconValue?: string
+		icon?: string
+		iconText?: string
+		title?: string
+		color?: string
+		iconSize?: string
+		textSize?: string
+		imageSize?: string
+	}>(), {
+		iconType: '',
+		iconValue: '',
+		icon: '',
+		iconText: '',
+		title: '',
+		color: '#278dca',
+		iconSize: '44rpx',
+		textSize: '40rpx',
+		imageSize: '48rpx'
+	})
+
+	// data
+	const failedUrl = ref('')
+
+	// computed
+	const effectiveType = computed(() : string => {
+		if (props.iconType.length > 0) return props.iconType
+		if (props.iconText.length > 0) return 'text'
+		return 'builtin'
+	})
+	const resolvedUrl = computed(() : string => {
+		if (effectiveType.value != 'image') return ''
+		return resolveAssetImageUrl(props.iconValue)
+	})
+	const showRemoteImage = computed(() : boolean => {
+		return effectiveType.value == 'image' && resolvedUrl.value.length > 0 && failedUrl.value != resolvedUrl.value
+	})
+	const builtinName = computed(() : string => {
+		if (effectiveType.value == 'builtin') {
+			return props.iconValue.length > 0 ? props.iconValue : props.icon
+		}
+		return ''
+	})
+	const displayText = computed(() : string => {
+		if (effectiveType.value == 'text') {
+			return props.iconValue.length > 0 ? props.iconValue : props.iconText
+		}
+		if (effectiveType.value == 'image' && !showRemoteImage.value) {
+			return props.iconText
+		}
+		return ''
+	})
+	const fallbackLetter = computed(() : string => {
+		if (props.iconText.length > 0) return props.iconText
+		return props.title.length > 0 ? props.title.slice(0, 1) : '•'
+	})
+	const textStyle = computed(() : string => {
+		return 'font-size: ' + props.textSize + '; color: ' + props.color + ';'
+	})
+	const imageStyle = computed(() : string => {
+		return 'width: ' + props.imageSize + '; height: ' + props.imageSize + ';'
+	})
+
+	// watch
+	watch(() : string => props.iconValue, () => {
+		failedUrl.value = ''
+	})
+
+	// methods
+	const handleImageError = () => {
+		failedUrl.value = resolvedUrl.value
+	}
+</script>
+
+<style scoped lang="scss">
+	.tool-icon-host {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+
+		.remote-icon {
+			border-radius: 10rpx;
+		}
+	}
+</style>
