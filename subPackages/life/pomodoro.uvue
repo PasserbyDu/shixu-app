@@ -23,11 +23,13 @@
 				:maxlength="-1"
 				placeholder="今天想完成什么？点此填写任务"
 				@input="editTask"
+				@blur="commitTask"
+				@confirm="commitTask"
 			/>
-			<text v-if="taskError.length > 0" class="tool-note">{{ taskError }}</text>
+			<text v-if="taskError.length > 0" class="tool-error">{{ taskError }}</text>
 		</view>
-		<view class="tool-primary" @click="toggleTimer">
-			<text class="primary-text">{{ ready ? primaryLabel : '正在恢复计时…' }}</text>
+		<view class="tool-primary" :class="{ 'is-disabled': checkingTask }" @click="toggleTimer">
+			<text class="primary-text">{{ checkingTask ? '正在检测任务内容…' : (ready ? primaryLabel : '正在恢复计时…') }}</text>
 		</view>
 		<text v-if="state.phase == 2 || state.phase == 3" class="secondary-action" @click="resetCurrent">重置本轮</text>
 		<view class="focus-statistics">
@@ -97,6 +99,7 @@
 	import { archiveInteger } from '@/subPackages/life/utils/wellness-data.uts';
 	import { pomodoroStore, useSavedArchive } from '@/subPackages/life/utils/wellness-storage.uts';
 	import { useToolChime } from '@/subPackages/life/utils/use-tool-chime.uts';
+	import { ensureTextSafe } from '@/utils/content-security';
 	import { recordToolUsage } from '@/utils/tool-usage';
 	import { toast } from '@/utils/toast';
 	// data
@@ -114,6 +117,7 @@
 	const state = ref(initialFocus());
 	const taskDraft = ref('');
 	const taskError = ref('');
+	const checkingTask = ref(false);
 	const modes = ['专注', '短休息', '长休息'];
 	const today = ref(formatCalendarDate(new Date()));
 	const settingsDraft = ref<string[]>(['25', '5', '15']);
@@ -122,6 +126,12 @@
 	let visible = false;
 	let lastSavedAt = 0;
 	let taskTimer = -1;
+	let lastVerifiedTask = '';
+	let taskCheckSerial = 0;
+	let pendingTaskPromise: Promise<boolean> | null = null;
+	let pendingTaskValue = '';
+	let togglingTimer = false;
+	let disposed = false;
 	// computed
 	const focusRound = computed((): number => state.value.phase == 3 && state.value.mode == 0 ? (state.value.completed - 1) % 4 + 1 : state.value.completed % 4 + 1);
 	const todayCount = computed((): number => state.value.days.find((day: FocusDay): boolean => day.date == today.value)?.count ?? 0);
@@ -164,19 +174,90 @@
 			tick();
 		}, 250);
 	};
-	const toggleTimer = () => {
+	const verifyAndCommitTask = async (): Promise<boolean> => {
+		if (!ready.value || disposed) return false;
+		const raw = taskDraft.value;
+		if (raw.length > 80) {
+			taskError.value = '任务最多80字，当前文字尚未保存';
+			toast('任务名称最多80字');
+			return false;
+		}
+		const trimmed = raw.trim();
+		if (trimmed.length == 0) {
+			taskError.value = '';
+			if (state.value.task.length > 0) {
+				state.value.task = '';
+				lastVerifiedTask = '';
+				persist();
+			}
+			return true;
+		}
+		if (trimmed == lastVerifiedTask && state.value.task == raw) {
+			taskError.value = '';
+			return true;
+		}
+		if (pendingTaskPromise != null && pendingTaskValue == raw) {
+			return await pendingTaskPromise!;
+		}
+		const currentSerial = ++taskCheckSerial;
+		taskError.value = '';
+		checkingTask.value = true;
+		pendingTaskValue = raw;
+		const taskPromise = (async (): Promise<boolean> => {
+			try {
+				await ensureTextSafe([trimmed]);
+				if (disposed || currentSerial != taskCheckSerial) return false;
+				state.value.task = raw;
+				lastVerifiedTask = trimmed;
+				taskError.value = '';
+				persist();
+				return true;
+			} catch (exception) {
+				if (!disposed && currentSerial == taskCheckSerial) {
+					const msg = (exception as Error).message;
+					taskError.value = msg;
+					toast(msg);
+				}
+				return false;
+			} finally {
+				if (!disposed && currentSerial == taskCheckSerial) {
+					checkingTask.value = false;
+					pendingTaskPromise = null;
+					pendingTaskValue = '';
+				}
+			}
+		})();
+		pendingTaskPromise = taskPromise;
+		return await taskPromise;
+	};
+	const commitTask = () => {
+		verifyAndCommitTask().catch(() => {});
+	};
+	const toggleTimer = async () => {
 		if (!ready.value) return;
 		if (state.value.phase == 1) {
 			tick(false);
 			pauseFocus(state.value, Date.now());
 			stopTimer();
-		} else {
-			if (taskDraft.value.length > 80) return toast('任务名称最多80字');
+			persist();
+			return;
+		}
+		if (taskDraft.value.length > 80) {
+			taskError.value = '任务最多80字，当前文字尚未保存';
+			return toast('任务名称最多80字');
+		}
+		if (togglingTimer) return;
+		togglingTimer = true;
+		try {
+			const passed = await verifyAndCommitTask();
+			if (disposed || !passed || state.value.phase == 1) return;
 			startFocus(state.value, Date.now());
 			closeSettings();
 			runTimer();
+			persist();
+		} finally {
+			togglingTimer = false;
 		}
-		persist();
 	};
 	const changeMode = (mode: number) => {
 		if (!ready.value || mode == state.value.mode) return;
@@ -212,17 +293,25 @@
 	const editTask = () => {
 		if (taskTimer >= 0) clearTimeout(taskTimer);
 		taskTimer = -1;
+		if (pendingTaskPromise != null && taskDraft.value != pendingTaskValue) {
+			taskCheckSerial++;
+			checkingTask.value = false;
+			pendingTaskPromise = null;
+			pendingTaskValue = '';
+		}
 		if (taskDraft.value.length > 80) {
 			taskError.value = '任务最多80字，当前文字尚未保存';
 			return;
 		}
-		;
 		taskError.value = '';
-		state.value.task = taskDraft.value;
-		taskTimer = setTimeout(() => {
-			taskTimer = -1;
-			persist();
-		}, 300);
+		if (taskDraft.value.trim().length == 0) {
+			state.value.task = '';
+			lastVerifiedTask = '';
+			taskTimer = setTimeout(() => {
+				taskTimer = -1;
+				persist();
+			}, 300);
+		}
 	};
 	const checkpoint = () => {
 		visible = false;
@@ -240,6 +329,7 @@
 		await archive.load((snapshot: string) => {
 			state.value = decodeFocus(snapshot);
 			taskDraft.value = state.value.task;
+			lastVerifiedTask = state.value.task.trim();
 		});
 		tick(false);
 		if (visible) runTimer();
@@ -254,6 +344,8 @@
 		checkpoint();
 	});
 	onUnload(() => {
+		disposed = true;
+		taskCheckSerial++;
 		checkpoint();
 		archive.dispose();
 		chime.destroy();

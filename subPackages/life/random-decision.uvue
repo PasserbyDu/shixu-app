@@ -36,8 +36,8 @@
 			</view>
 		</view>
 		<text v-if="error.length > 0" class="tool-error">{{ error }}</text>
-		<view class="tool-primary" @click="decide">
-			<text class="primary-text">{{ ready ? '帮我决定' : '正在读取主题…' }}</text>
+		<view class="tool-primary" :class="{ 'is-disabled': checking }" @click="decide">
+			<text class="primary-text">{{ checking ? '安全检测中…' : (ready ? '帮我决定' : '正在读取主题…') }}</text>
 		</view>
 		<view class="tool-result decision-result">
 			<text class="result-label">这次就选</text>
@@ -46,7 +46,7 @@
 		</view>
 		<view class="tool-card save-row">
 			<text class="text-[26rpx] leading-[42rpx] text-[#233d50] flex-1">保存为常用主题</text>
-			<switch :checked="remember" :disabled="!ready" color="#2e91c6" @change="toggleRemember" />
+			<switch :checked="remember" :disabled="!ready || checking" color="#2e91c6" @change="toggleRemember" />
 		</view>
 		<text v-if="saveMessage.length > 0" class="tool-footnote">{{ saveMessage }}</text>
 		<view v-if="saveFailed" class="retry-save" @click="retrySave">
@@ -61,8 +61,9 @@
 	import { createPageShare, createTimelineShare, showPageShareMenu } from '@/utils/page-share.uts';
 	// #endif
 	import { ref } from 'vue';
-	import { DecisionOption, chooseDecision, decodeDecision, encodeDecision, validateDecision } from '@/subPackages/life/utils/random-decision.uts';
+	import { DecisionOption, DecisionTheme, chooseDecision, decodeDecision, encodeDecision, validateDecision } from '@/subPackages/life/utils/random-decision.uts';
 	import { decisionStore } from '@/subPackages/life/utils/everyday-storage.uts';
+	import { ContentSecurityError, ensureTextSafe } from '@/utils/content-security';
 	import { recordToolUsage } from '@/utils/tool-usage';
 	import { toast } from '@/utils/toast';
 	// data
@@ -83,27 +84,61 @@
 	const selected = ref('');
 	const remember = ref(false);
 	const ready = ref(false);
+	const checking = ref(false);
 	const error = ref('');
 	const saveMessage = ref('');
 	const saveFailed = ref(false);
 	let nextId = 5;
 	let saveTimer = -1;
 	let saveVersion = 0;
+	let checkSerial = 0;
+	let lastVerifiedSignature = '';
 	let disposed = false;
 	// methods
 	const cancelPendingSave = () => {
 		if (saveTimer >= 0) clearTimeout(saveTimer);
 		saveTimer = -1;
 	};
-	const persist = () => {
+	const verifyDecisionTheme = async (theme: DecisionTheme): Promise<boolean> => {
+		const signature = encodeDecision(theme);
+		if (signature == lastVerifiedSignature) return true;
+		const currentSerial = ++checkSerial;
+		checking.value = true;
+		try {
+			await ensureTextSafe([theme.question].concat(theme.options));
+			if (disposed || currentSerial != checkSerial) return false;
+			lastVerifiedSignature = signature;
+			return true;
+		} catch (exception) {
+			if (disposed || currentSerial != checkSerial) return false;
+			throw exception;
+		} finally {
+			if (!disposed && currentSerial == checkSerial) checking.value = false;
+		}
+	};
+	const persist = async () => {
 		cancelPendingSave();
-		if (!ready.value) return;
+		if (!ready.value || checking.value) return;
 		let snapshot = '';
 		if (remember.value) {
+			let theme: DecisionTheme;
 			try {
-				snapshot = encodeDecision(validateDecision(question.value, options.value));
+				theme = validateDecision(question.value, options.value);
+				snapshot = encodeDecision(theme);
 			} catch (exception) {
 				saveMessage.value = '当前内容未保存：' + (exception as Error).message;
+				return;
+			}
+			try {
+				const passed = await verifyDecisionTheme(theme);
+				if (disposed || !passed || !remember.value) return;
+			} catch (exception) {
+				if (disposed) return;
+				const msg = (exception as Error).message;
+				error.value = msg;
+				saveMessage.value = msg;
+				saveFailed.value = exception instanceof ContentSecurityError ? (exception as ContentSecurityError).retryable : false;
+				toast(msg);
 				return;
 			}
 		}
@@ -121,6 +156,10 @@
 	const editTheme = () => {
 		selected.value = '';
 		error.value = '';
+		if (checking.value) {
+			checkSerial++;
+			checking.value = false;
+		}
 		if (!ready.value || !remember.value) return;
 		saveVersion++;
 		saveMessage.value = '修改待保存';
@@ -128,7 +167,7 @@
 		saveTimer = setTimeout(() => {
 			saveTimer = -1;
 			persist();
-		}, 250);
+		}, 800);
 	};
 	const addOption = () => {
 		if (!ready.value) return;
@@ -145,23 +184,36 @@
 		options.value = options.value.filter((option: DecisionOption): boolean => option.id != id);
 		editTheme();
 	};
-	const decide = () => {
-		if (!ready.value) return;
+	const decide = async () => {
+		if (!ready.value || checking.value) return;
 		uni.hideKeyboard();
 		selected.value = '';
 		error.value = '';
+		let theme: DecisionTheme;
 		try {
-			selected.value = chooseDecision(validateDecision(question.value, options.value));
+			theme = validateDecision(question.value, options.value);
 		} catch (exception) {
 			error.value = (exception as Error).message;
+			return;
+		}
+		try {
+			const passed = await verifyDecisionTheme(theme);
+			if (disposed || !passed) return;
+			selected.value = chooseDecision(theme);
+		} catch (exception) {
+			if (disposed) return;
+			const msg = (exception as Error).message;
+			error.value = msg;
+			toast(msg);
 		}
 	};
 	const toggleRemember = (event: UniSwitchChangeEvent) => {
-		if (!ready.value) return;
+		if (!ready.value || checking.value) return;
 		remember.value = event.detail.value;
 		persist();
 	};
 	const retrySave = () => {
+		if (checking.value) return;
 		persist();
 	};
 	// lifecycle
@@ -178,6 +230,7 @@
 				}));
 				nextId = options.value.length + 1;
 				remember.value = true;
+				lastVerifiedSignature = encodeDecision(saved);
 			}
 		} catch (exception) {
 			if (!disposed) {
@@ -191,8 +244,8 @@
 		if (saveTimer >= 0) persist();
 	});
 	onUnload(() => {
-		if (saveTimer >= 0) persist();
 		disposed = true;
+		checkSerial++;
 		cancelPendingSave();
 	});
 

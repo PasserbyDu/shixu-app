@@ -57,7 +57,8 @@
 				ref="formPopup"
 				@close="resetPanel"
 				:title="panelTitle"
-				:confirm-text="panel == 'profile' ? '保存宠物' : panel == 'weight' ? (editingWeightId > 0 ? '保存修改' : '新增记录') : '保存记录'"
+				:confirm-text="checking ? '安全检测中…' : (panel == 'profile' ? '保存宠物' : panel == 'weight' ? (editingWeightId > 0 ? '保存修改' : '新增记录') : '保存记录')"
+				:confirm-disabled="checking"
 				@confirm="savePanel"
 				:error="formError"
 				:danger-text="(panel == 'weight' && editingWeightId > 0) || (panel == 'care' && editingCareId > 0) ? '删除记录' : ''"
@@ -180,6 +181,7 @@
 	validateWeight,
 } from '@/subPackages/life/utils/wellness-data.uts';
 	import { petStore, useSavedArchive } from '@/subPackages/life/utils/wellness-storage.uts';
+	import { ensureTextSafe } from '@/utils/content-security';
 	import { recordToolUsage } from '@/utils/tool-usage';
 	import { toast } from '@/utils/toast';
 	// data
@@ -210,6 +212,9 @@
 	const careTitle = ref('');
 	const careDate = ref(today.value);
 	const editingCareId = ref(0);
+	const checking = ref(false);
+	let checkSerial = 0;
+	let disposed = false;
 	// computed
 	const selectedPet = computed((): Pet | null => pets.value.find((pet: Pet): boolean => pet.id == selectedPetId.value) ?? null);
 	const panelTitle = computed((): string => panel.value == 'profile' ? (editingPetId.value > 0 ? '编辑宠物' : '添加宠物') : (selectedPet.value == null ? '' : selectedPet.value!.name + ' · ') + (panel.value == 'weight' ? '体重记录' : '疫苗 / 驱虫'));
@@ -225,6 +230,8 @@
 	};
 	const resetPanel = () => {
 		uni.hideKeyboard();
+		checkSerial++;
+		checking.value = false;
 		recordFormTarget.value = '';
 		panel.value = '';
 		selectedPetId.value = 0;
@@ -262,11 +269,13 @@
 		panel.value = 'profile';
 		if (formPopup.value != null) formPopup.value!.open();
 	};
-	const savePet = () => {
-		if (!ready.value) return;
+	const savePet = async () => {
+		if (!ready.value || checking.value) return;
+		const targetPetId = editingPetId.value;
+		let pet: Pet;
 		try {
-			const existing = pets.value.find((pet: Pet): boolean => pet.id == editingPetId.value);
-			const pet: Pet = {
+			const existing = pets.value.find((entry: Pet): boolean => entry.id == targetPetId);
+			pet = {
 				id: existing == null ? nextRecordId(pets.value.map((value: Pet): number => value.id).concat(deletedPet.value == null ? [] : [deletedPet.value!.id])) : existing.id,
 				name: petName.value.trim(),
 				breed: breed.value.trim(),
@@ -275,15 +284,39 @@
 				care: existing == null ? [] : existing.care
 			};
 			validatePet(pet);
+			if (existing == null && pets.value.length >= 10) throw new Error('最多添加10只宠物');
+		} catch (exception) {
+			formError.value = (exception as Error).message;
+			return;
+		}
+		formError.value = '';
+		checking.value = true;
+		const currentSerial = ++checkSerial;
+		try {
+			await ensureTextSafe([pet.name, pet.breed]);
+			if (disposed || currentSerial != checkSerial) return;
+			const existing = pets.value.find((entry: Pet): boolean => entry.id == targetPetId);
 			if (existing == null) {
 				if (pets.value.length >= 10) throw new Error('最多添加10只宠物');
 				pets.value.push(pet);
-			} else pets.value = pets.value.map((value: Pet): Pet => value.id == pet.id ? pet : value);
+			} else {
+				const updated: Pet = {
+					id: existing.id,
+					name: pet.name,
+					breed: pet.breed,
+					birthday: pet.birthday,
+					weights: existing.weights,
+					care: existing.care
+				};
+				pets.value = pets.value.map((value: Pet): Pet => value.id == updated.id ? updated : value);
+			}
 			closePanel();
 			uni.hideKeyboard();
 			persist();
 		} catch (exception) {
-			formError.value = (exception as Error).message;
+			if (!disposed && currentSerial == checkSerial) formError.value = (exception as Error).message;
+		} finally {
+			if (!disposed && currentSerial == checkSerial) checking.value = false;
 		}
 	};
 	const deletePet = (pet: Pet) => {
@@ -366,6 +399,7 @@
 		focusRecordForm();
 	};
 	const editCare = (record: PetCare) => {
+		if (checking.value) return;
 		editingCareId.value = record.id;
 		careType.value = record.type;
 		careTitle.value = record.title;
@@ -373,22 +407,38 @@
 		formError.value = '';
 		focusRecordForm();
 	};
-	const saveCare = () => {
-		if (selectedPet.value == null || !ready.value) return;
+	const saveCare = async () => {
+		if (selectedPet.value == null || !ready.value || checking.value) return;
+		const targetPetId = selectedPet.value!.id;
+		const targetCareId = editingCareId.value;
+		let entry: PetCare;
 		try {
 			const pet = selectedPet.value!;
 			// 兼容旧档案的下次日期，不展示或触发提醒；修改本次日期后不保留无效的旧日期。
-			const previous = pet.care.find((record: PetCare): boolean => record.id == editingCareId.value);
+			const previous = pet.care.find((record: PetCare): boolean => record.id == targetCareId);
 			const previousNext = previous == null ? '' : previous.next;
-			const entry: PetCare = {
-				id: editingCareId.value > 0 ? editingCareId.value : nextRecordId(pet.care.map((record: PetCare): number => record.id)),
+			entry = {
+				id: targetCareId > 0 ? targetCareId : nextRecordId(pet.care.map((record: PetCare): number => record.id)),
 				type: careType.value,
 				title: careTitle.value.trim(),
 				date: careDate.value,
 				next: previousNext >= careDate.value ? previousNext : ''
 			};
 			validateCare(entry);
-			if (editingCareId.value == 0) {
+			if (targetCareId == 0 && pet.care.length >= 100) throw new Error('每只宠物最多保存100条照护记录');
+		} catch (exception) {
+			formError.value = (exception as Error).message;
+			return;
+		}
+		formError.value = '';
+		checking.value = true;
+		const currentSerial = ++checkSerial;
+		try {
+			await ensureTextSafe([entry.title]);
+			if (disposed || currentSerial != checkSerial) return;
+			const pet = pets.value.find((value: Pet): boolean => value.id == targetPetId);
+			if (pet == null) return;
+			if (targetCareId == 0) {
 				if (pet.care.length >= 100) throw new Error('每只宠物最多保存100条照护记录');
 				pet.care.push(entry);
 			} else pet.care = pet.care.map((record: PetCare): PetCare => record.id == entry.id ? entry : record);
@@ -396,11 +446,13 @@
 			uni.hideKeyboard();
 			persist();
 		} catch (exception) {
-			formError.value = (exception as Error).message;
+			if (!disposed && currentSerial == checkSerial) formError.value = (exception as Error).message;
+		} finally {
+			if (!disposed && currentSerial == checkSerial) checking.value = false;
 		}
 	};
 	const deleteCare = () => {
-		if (selectedPet.value == null) return;
+		if (selectedPet.value == null || checking.value) return;
 		selectedPet.value!.care = selectedPet.value!.care.filter((record: PetCare): boolean => record.id != editingCareId.value);
 		newCare();
 		persist();
@@ -438,6 +490,8 @@
 		today.value = formatCalendarDate(new Date());
 	});
 	onUnload(() => {
+		disposed = true;
+		checkSerial++;
 		archive.dispose();
 	});
 

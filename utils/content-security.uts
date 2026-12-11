@@ -1,0 +1,105 @@
+import { checkTextSecurity } from '@/api/content-security'
+import { HTTP_REQUEST_URL } from '@/config/request'
+import {
+	NON_WECHAT_PLATFORM_MESSAGE,
+	isWechatPlatformUnsupportedError,
+	withWechatTicket
+} from '@/utils/wechat-session'
+
+export const CONTENT_VIOLATION_MESSAGE = '所发布内容含违规信息'
+const CONTENT_CHECK_FAILED_MESSAGE = '内容安全检测失败，请检查网络后重试'
+const MAX_CHUNK_LENGTH = 2500
+
+export class ContentSecurityError extends Error {
+	isViolation : boolean
+	retryable : boolean
+
+	constructor(message : string, isViolation : boolean, retryable : boolean) {
+		super(message)
+		this.isViolation = isViolation
+		this.retryable = retryable
+	}
+}
+
+// methods
+const splitLongText = (text : string, maxLen : number = MAX_CHUNK_LENGTH) : string[] => {
+	const chunks : string[] = []
+	let start = 0
+	while (start < text.length) {
+		let end = Math.min(start + maxLen, text.length)
+		// 避免把 UTF-16 代理对拆断
+		if (end < text.length) {
+			const lastCode = text.charCodeAt(end - 1)
+			if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+				end = Math.max(start + 1, end - 1)
+			}
+		}
+		const slice = text.slice(start, end).trim()
+		if (slice.length > 0) {
+			chunks.push(slice)
+		}
+		start = end
+	}
+	return chunks
+}
+
+const buildTextChunks = (texts : string[]) : string[] => {
+	const chunks : string[] = []
+	let current = ''
+	for (let i = 0; i < texts.length; i++) {
+		const trimmed = texts[i].trim()
+		if (trimmed.length == 0) continue
+		if (trimmed.length > MAX_CHUNK_LENGTH) {
+			if (current.length > 0) {
+				chunks.push(current)
+				current = ''
+			}
+			const parts = splitLongText(trimmed, MAX_CHUNK_LENGTH)
+			for (let j = 0; j < parts.length; j++) {
+				chunks.push(parts[j])
+			}
+		} else if (current.length == 0) {
+			current = trimmed
+		} else if (current.length + 1 + trimmed.length <= MAX_CHUNK_LENGTH) {
+			current = current + '\n' + trimmed
+		} else {
+			chunks.push(current)
+			current = trimmed
+		}
+	}
+	if (current.length > 0) {
+		chunks.push(current)
+	}
+	return chunks
+}
+
+export const ensureTextSafe = async (texts : string[], scene : number = 2) : Promise<void> => {
+	const chunks = buildTextChunks(texts)
+	if (chunks.length == 0) return
+	if (HTTP_REQUEST_URL.trim().length == 0) {
+		throw new ContentSecurityError(CONTENT_CHECK_FAILED_MESSAGE, false, true)
+	}
+	try {
+		for (let i = 0; i < chunks.length; i++) {
+			const chunk = chunks[i]
+			const res : any = await withWechatTicket((ticket : string) : Promise<any> => {
+				return checkTextSecurity(chunk, scene, ticket)
+			})
+			if (res != null && typeof res == 'object' && typeof res.passed == 'boolean') {
+				if (!(res.passed as boolean)) {
+					throw new ContentSecurityError(CONTENT_VIOLATION_MESSAGE, true, false)
+				}
+			} else {
+				throw new ContentSecurityError(CONTENT_CHECK_FAILED_MESSAGE, false, true)
+			}
+		}
+	} catch (error : any) {
+		if (error instanceof ContentSecurityError) {
+			throw error
+		}
+		if (isWechatPlatformUnsupportedError(error)) {
+			throw new ContentSecurityError(NON_WECHAT_PLATFORM_MESSAGE, false, false)
+		}
+		throw new ContentSecurityError(CONTENT_CHECK_FAILED_MESSAGE, false, true)
+	}
+}

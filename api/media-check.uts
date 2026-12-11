@@ -1,9 +1,14 @@
 import { del, get, post, upload } from '@/utils/request'
 
-export const createMediaCheckJob = (clientRequestId : string, toolId : string) : Promise<any> => {
+export const createMediaCheckJob = (clientRequestId : string, toolId : string, wxTicket : string = '') : Promise<any> => {
+	const header : any = {}
+	if (wxTicket.length > 0) {
+		header['X-Wx-Ticket'] = wxTicket
+	}
 	return post('/v1/media-check/jobs', { clientRequestId, toolId }, {
 		needToken: false,
-		showError: false
+		showError: false,
+		header
 	})
 }
 

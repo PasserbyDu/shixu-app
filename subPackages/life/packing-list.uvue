@@ -66,7 +66,8 @@
 				ref="addPopup"
 				@close="resetAdd"
 				title="添加物品"
-				confirm-text="添加到清单"
+				:confirm-text="checking ? '安全检测中…' : '添加到清单'"
+				:confirm-disabled="checking"
 				@confirm="addItem"
 				:error="formError"
 			>
@@ -97,6 +98,7 @@
 	import { computed, ref } from 'vue';
 	import { PACKING_GROUPS, PACKING_TEMPLATES, PackingGroup, PackingItem, PackingList, PackingTemplate, decodePacking, encodePacking, newPackingLists } from '@/subPackages/life/utils/packing-list.uts';
 	import { packingStore } from '@/subPackages/life/utils/everyday-storage.uts';
+	import { ensureTextSafe } from '@/utils/content-security';
 	import { recordToolUsage } from '@/utils/tool-usage';
 	import { toast } from '@/utils/toast';
 	// data
@@ -117,12 +119,14 @@
 	const itemName = ref('');
 	const itemGroup = ref(0);
 	const formError = ref('');
+	const checking = ref(false);
 	const storageFailed = ref(false);
 	const storageMessage = ref('');
 	const lastRemoved = ref<RemovedItem | null>(null);
 	let readFailed = false;
 	let disposed = false;
 	let saveVersion = 0;
+	let checkSerial = 0;
 	// computed
 	const currentItems = computed((): PackingItem[] => lists.value[active.value].items);
 	const packedCount = computed((): number => currentItems.value.filter((item: PackingItem): boolean => item.packed).length);
@@ -131,6 +135,8 @@
 	// methods
 	const resetAdd = () => {
 		uni.hideKeyboard();
+		checkSerial++;
+		checking.value = false;
 		itemName.value = '';
 		itemGroup.value = 0;
 		formError.value = '';
@@ -192,14 +198,16 @@
 	const changeGroup = (event: UniPickerChangeEvent) => {
 		itemGroup.value = Number(event.detail.value);
 	};
-	const addItem = () => {
-		if (!ready.value) return;
+	const addItem = async () => {
+		if (!ready.value || checking.value) return;
 		const name = itemName.value.trim();
+		const targetGroup = itemGroup.value;
+		const targetActive = active.value;
 		if (name.length == 0 || name.length > 40) {
 			formError.value = '物品名称需为 1 至 40 字';
 			return;
 		}
-		if (![0, 1, 2].includes(itemGroup.value)) {
+		if (![0, 1, 2].includes(targetGroup)) {
 			formError.value = '请选择有效分类';
 			return;
 		}
@@ -207,25 +215,44 @@
 			formError.value = '单个清单最多 100 件物品';
 			return;
 		}
-		if (currentItems.value.some((item: PackingItem): boolean => item.group == itemGroup.value && item.name == name)) {
+		if (currentItems.value.some((item: PackingItem): boolean => item.group == targetGroup && item.name == name)) {
 			formError.value = '该分类已存在同名物品';
 			return;
 		}
-		let id = 1;
-		currentItems.value.forEach((item: PackingItem) => {
-			id = Math.max(id, item.id + 1);
-		});
-		if (lastRemoved.value != null) id = Math.max(id, lastRemoved.value!.item.id + 1);
-		currentItems.value.push({
-			id,
-			group: itemGroup.value,
-			name,
-			packed: false
-		});
-		if (!expanded.value.includes(itemGroup.value)) expanded.value.push(itemGroup.value);
-		closeAdd();
-		uni.hideKeyboard();
-		persist();
+		formError.value = '';
+		checking.value = true;
+		const currentSerial = ++checkSerial;
+		try {
+			await ensureTextSafe([name]);
+			if (disposed || currentSerial != checkSerial || targetActive != active.value) return;
+			if (currentItems.value.length >= 100) {
+				formError.value = '单个清单最多 100 件物品';
+				return;
+			}
+			if (currentItems.value.some((item: PackingItem): boolean => item.group == targetGroup && item.name == name)) {
+				formError.value = '该分类已存在同名物品';
+				return;
+			}
+			let id = 1;
+			currentItems.value.forEach((item: PackingItem) => {
+				id = Math.max(id, item.id + 1);
+			});
+			if (lastRemoved.value != null) id = Math.max(id, lastRemoved.value!.item.id + 1);
+			currentItems.value.push({
+				id,
+				group: targetGroup,
+				name,
+				packed: false
+			});
+			if (!expanded.value.includes(targetGroup)) expanded.value.push(targetGroup);
+			closeAdd();
+			uni.hideKeyboard();
+			persist();
+		} catch (exception) {
+			if (!disposed && currentSerial == checkSerial) formError.value = (exception as Error).message;
+		} finally {
+			if (!disposed && currentSerial == checkSerial) checking.value = false;
+		}
 	};
 	const removeItem = (id: number) => {
 		if (!ready.value) return;
@@ -266,6 +293,7 @@
 	});
 	onUnload(() => {
 		disposed = true;
+		checkSerial++;
 	});
 
 	// 当前页面分享：只分享工具入口，不携带输入或本机数据。

@@ -112,6 +112,9 @@
 	padding: 12rpx 24rpx;
 	border-radius: 999rpx;
 	background-color: #278dca;
+	&.is-disabled {
+		opacity: 0.55;
+	}
 	.primary-text {
 		font-size: 30rpx;
 		font-weight: 500;

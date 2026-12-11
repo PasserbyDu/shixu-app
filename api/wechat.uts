@@ -1,0 +1,8 @@
+import { post } from '@/utils/request'
+
+export const createWechatSession = (code : string) : Promise<any> => {
+	return post('/v1/wechat/session', { code }, {
+		needToken: false,
+		showError: false
+	})
+}

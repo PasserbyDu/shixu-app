@@ -5,7 +5,15 @@ import {
 	getMediaCheckJobStatus,
 	uploadMediaCheckImage
 } from '@/api/media-check'
+import { CONTENT_VIOLATION_MESSAGE } from '@/utils/content-security'
 import { LocalMediaFile } from '@/utils/local-media'
+import {
+	NON_WECHAT_PLATFORM_MESSAGE,
+	isWechatPlatformUnsupportedError,
+	withWechatTicket
+} from '@/utils/wechat-session'
+
+const POLL_TIMEOUT_MS = 150000
 
 export type ImageCheckBatchResult = {
 	passed : LocalMediaFile[]
@@ -97,10 +105,13 @@ export const createImageSecurityChecker = (toolId : string) => {
 		onProgress?.(labelPrefix + '正在创建安全检测任务…')
 		try {
 			if (ctx.jobId.length == 0 || ctx.jobToken.length == 0) {
-				const created : any = await createMediaCheckJob(ctx.requestId, toolId)
+				const requestId = ctx.requestId
+				const created : any = await withWechatTicket((ticket : string) : Promise<any> => {
+					return createMediaCheckJob(requestId, toolId, ticket)
+				})
 				if (currentSession != sessionSerial) return 'cancelled'
-				ctx.jobId = typeof created.jobId == 'string' ? created.jobId as string : ''
-				ctx.jobToken = typeof created.jobToken == 'string' ? created.jobToken as string : ''
+				ctx.jobId = created != null && typeof created.jobId == 'string' ? created.jobId as string : ''
+				ctx.jobToken = created != null && typeof created.jobToken == 'string' ? created.jobToken as string : ''
 				if (ctx.jobId.length == 0 || ctx.jobToken.length == 0) {
 					throw new ImageCheckError('图片检测服务响应异常，请重试', true)
 				}
@@ -115,18 +126,24 @@ export const createImageSecurityChecker = (toolId : string) => {
 				if (code == 410 || code == 409) {
 					// 旧任务已过期或状态变更，换新请求键自动重建一次
 					contexts.delete(fileKey)
+					const newRequestId = generateRequestId()
 					ctx = {
 						fileKey,
-						requestId: generateRequestId(),
+						requestId: newRequestId,
 						jobId: '',
 						jobToken: '',
 						finished: false
 					}
 					contexts.set(fileKey, ctx)
-					const recreated : any = await createMediaCheckJob(ctx.requestId, toolId)
+					const recreated : any = await withWechatTicket((ticket : string) : Promise<any> => {
+						return createMediaCheckJob(newRequestId, toolId, ticket)
+					})
 					if (currentSession != sessionSerial) return 'cancelled'
-					ctx.jobId = recreated.jobId as string
-					ctx.jobToken = recreated.jobToken as string
+					ctx.jobId = recreated != null && typeof recreated.jobId == 'string' ? recreated.jobId as string : ''
+					ctx.jobToken = recreated != null && typeof recreated.jobToken == 'string' ? recreated.jobToken as string : ''
+					if (ctx.jobId.length == 0 || ctx.jobToken.length == 0) {
+						throw new ImageCheckError('图片检测服务响应异常，请重试', true)
+					}
 					state = await uploadMediaCheckImage(ctx.jobId, ctx.jobToken, file.path)
 				} else if (code == 413 || code == 422) {
 					ctx.finished = true
@@ -137,8 +154,8 @@ export const createImageSecurityChecker = (toolId : string) => {
 				}
 			}
 
-			let attempts = 0
-			while (currentSession == sessionSerial && attempts < 35) {
+			const deadline = Date.now() + POLL_TIMEOUT_MS
+			while (currentSession == sessionSerial) {
 				const status = state != null && typeof state.status == 'string' ? state.status as string : ''
 				if (status == 'passed') {
 					ctx.finished = true
@@ -160,18 +177,22 @@ export const createImageSecurityChecker = (toolId : string) => {
 					contexts.delete(fileKey)
 					throw new ImageCheckError('图片安全检测暂未完成，请点击重试', true)
 				}
+				const remainingMs = deadline - Date.now()
+				if (remainingMs <= 0) break
 				const delay = state != null && typeof state.retryAfterMs == 'number' && (state.retryAfterMs as number) >= 200
 					? Math.min(state.retryAfterMs as number, 3000)
-					: 800
-				await waitMs(delay)
+					: 1000
+				await waitMs(Math.min(delay, remainingMs))
 				if (currentSession != sessionSerial) return 'cancelled'
 				state = await getMediaCheckJobStatus(ctx.jobId, ctx.jobToken)
-				attempts++
 			}
 			if (currentSession != sessionSerial) return 'cancelled'
 			throw new ImageCheckError('图片安全检测等待超时，请点击重试', true)
 		} catch (err : any) {
 			if (err instanceof ImageCheckError) throw err
+			if (isWechatPlatformUnsupportedError(err)) {
+				throw new ImageCheckError(NON_WECHAT_PLATFORM_MESSAGE, false)
+			}
 			throw new ImageCheckError('图片检测请求失败，请检查网络后点击重试', true)
 		}
 	}
@@ -187,7 +208,7 @@ export const createImageSecurityChecker = (toolId : string) => {
 		const outcome = await checkSingleFile(file, currentSession, '', onProgress)
 		if (outcome == 'cancelled') return false
 		if (outcome == 'rejected') {
-			throw new ImageCheckError('所选图片未通过内容安全检测，请更换其他图片', false)
+			throw new ImageCheckError(CONTENT_VIOLATION_MESSAGE, false)
 		}
 		return outcome == 'passed'
 	}

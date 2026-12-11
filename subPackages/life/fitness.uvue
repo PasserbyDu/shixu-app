@@ -72,7 +72,8 @@
 				ref="formPopup"
 				@close="resetForm"
 				:title="editingId > 0 ? '编辑训练' : '记录训练'"
-				confirm-text="保存训练"
+				:confirm-text="checking ? '安全检测中…' : '保存训练'"
+				:confirm-disabled="checking"
 				@confirm="saveRecord"
 				:error="formError"
 				:danger-text="editingId > 0 ? '删除记录' : ''"
@@ -155,6 +156,7 @@
 	validateTraining,
 } from '@/subPackages/life/utils/wellness-data.uts';
 	import { fitnessStore, useSavedArchive } from '@/subPackages/life/utils/wellness-storage.uts';
+	import { ensureTextSafe } from '@/utils/content-security';
 	import { recordToolUsage } from '@/utils/tool-usage';
 	import { toast } from '@/utils/toast';
 	// data
@@ -185,7 +187,10 @@
 	const formSets = ref('4');
 	const formMinutes = ref('30');
 	const formError = ref('');
+	const checking = ref(false);
 	const lastDeleted = ref<Training | null>(null);
+	let checkSerial = 0;
+	let disposed = false;
 	// computed
 	const week = computed((): string[] => currentWeek(today.value));
 	const weeklyRecords = computed((): Training[] => records.value.filter((record: Training): boolean => record.date >= week.value[0] && record.date <= week.value[6]));
@@ -212,6 +217,8 @@
 	};
 	const resetForm = () => {
 		uni.hideKeyboard();
+		checkSerial++;
+		checking.value = false;
 		editingId.value = 0;
 		formAction.value = '';
 		formError.value = '';
@@ -263,11 +270,13 @@
 	const changeCategory = (event: UniPickerChangeEvent) => {
 		formCategory.value = Number(event.detail.value);
 	};
-	const saveRecord = () => {
-		if (!ready.value) return;
+	const saveRecord = async () => {
+		if (!ready.value || checking.value) return;
+		const targetEditingId = editingId.value;
+		let record: Training;
 		try {
-			const record: Training = {
-				id: editingId.value > 0 ? editingId.value : nextRecordId(records.value.map((entry: Training): number => entry.id).concat(lastDeleted.value == null ? [] : [lastDeleted.value!.id])),
+			record = {
+				id: targetEditingId > 0 ? targetEditingId : nextRecordId(records.value.map((entry: Training): number => entry.id).concat(lastDeleted.value == null ? [] : [lastDeleted.value!.id])),
 				date: formDate.value,
 				category: formCategory.value,
 				action: formAction.value.trim(),
@@ -275,19 +284,33 @@
 				minutes: archiveInteger(formMinutes.value, 1, 1440)
 			};
 			validateTraining(record);
-			if (editingId.value == 0) {
+			if (targetEditingId == 0 && records.value.length >= 200) throw new Error('最多保存 200 条');
+		} catch (exception) {
+			formError.value = (exception as Error).message;
+			return;
+		}
+		formError.value = '';
+		checking.value = true;
+		const currentSerial = ++checkSerial;
+		try {
+			await ensureTextSafe([record.action]);
+			if (disposed || currentSerial != checkSerial) return;
+			if (targetEditingId == 0) {
 				if (records.value.length >= 200) throw new Error('最多保存 200 条');
 				records.value.push(record);
-			} else records.value = records.value.map((entry: Training): Training => entry.id == editingId.value ? record : entry);
+			} else records.value = records.value.map((entry: Training): Training => entry.id == targetEditingId ? record : entry);
 			selectedDate.value = '';
 			closeForm();
 			uni.hideKeyboard();
 			persist();
 		} catch (exception) {
-			formError.value = (exception as Error).message;
+			if (!disposed && currentSerial == checkSerial) formError.value = (exception as Error).message;
+		} finally {
+			if (!disposed && currentSerial == checkSerial) checking.value = false;
 		}
 	};
 	const deleteRecord = () => {
+		if (checking.value) return;
 		const record = records.value.find((entry: Training): boolean => entry.id == editingId.value);
 		if (record == null) return;
 		lastDeleted.value = record;
@@ -312,6 +335,8 @@
 		today.value = formatCalendarDate(new Date());
 	});
 	onUnload(() => {
+		disposed = true;
+		checkSerial++;
 		archive.dispose();
 	});
 

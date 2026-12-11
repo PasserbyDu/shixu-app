@@ -1,0 +1,13 @@
+import { post } from '@/utils/request'
+
+export const checkTextSecurity = (content : string, scene : number = 2, wxTicket : string = '') : Promise<any> => {
+	const header : any = {}
+	if (wxTicket.length > 0) {
+		header['X-Wx-Ticket'] = wxTicket
+	}
+	return post('/v1/content-security/text', { content, scene }, {
+		needToken: false,
+		showError: false,
+		header
+	})
+}

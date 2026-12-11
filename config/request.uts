@@ -1,8 +1,8 @@
 export const REQUEST_ENV_TEST = 'test'
 export const REQUEST_ENV_PRODUCTION = 'production'
-export const REQUEST_ENV = REQUEST_ENV_TEST
+export const REQUEST_ENV = REQUEST_ENV_PRODUCTION
 
-// 本地联调指向 shixu-api 服务；正式发布前填写生产 HTTPS 域名并在小程序后台配置合法域名。
+// 本地联调可切回 REQUEST_ENV_TEST 指向本机 shixu-api；生产环境走 HTTPS 域名并在小程序后台配置合法域名。
 export const REQUEST_TEST_HTTP_API = 'http://127.0.0.1:8080'
-export const REQUEST_PROD_HTTP_API = ''
+export const REQUEST_PROD_HTTP_API = 'https://api.dujb.me'
 export const HTTP_REQUEST_URL = REQUEST_ENV == REQUEST_ENV_TEST ? REQUEST_TEST_HTTP_API : REQUEST_PROD_HTTP_API

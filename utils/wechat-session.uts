@@ -1,0 +1,189 @@
+import { createWechatSession } from '@/api/wechat'
+import { STORAGE_WX_SESSION_KEY } from '@/config/constants'
+import {
+	getStorageSync,
+	removeStorageSync,
+	setStorageSync
+} from '@/utils/storage'
+
+export const NON_WECHAT_PLATFORM_MESSAGE = '请在微信小程序内使用该功能'
+
+export class WechatPlatformError extends Error {
+	constructor(message : string) {
+		super(message)
+	}
+}
+
+type CachedWechatSession = {
+	ticket : string
+	expiresAtMs : number
+}
+
+// data
+const REFRESH_MARGIN_MS = 5 * 60 * 1000
+let memorySession : CachedWechatSession | null = null
+let inflightRequest : Promise<string> | null = null
+
+// methods
+export const isWechatPlatformUnsupportedError = (error : any) : boolean => {
+	return error instanceof WechatPlatformError
+}
+
+const isSessionValid = (session : CachedWechatSession | null) : boolean => {
+	return session != null && session.ticket.length > 0 && session.expiresAtMs > Date.now() + REFRESH_MARGIN_MS
+}
+
+const parseExpiresAtMs = (value : any) : number => {
+	if (typeof value == 'number' && Number.isFinite(value as number)) {
+		return value as number
+	}
+	if (typeof value == 'string') {
+		const raw = (value as string).trim()
+		if (raw.length == 0) return 0
+		const parsed = Date.parse(raw)
+		if (!Number.isNaN(parsed) && Number.isFinite(parsed)) {
+			return parsed
+		}
+	}
+	return 0
+}
+
+const parseStoredSession = (raw : any) : CachedWechatSession | null => {
+	if (raw == null) return null
+	let data : any = raw
+	if (typeof raw == 'string') {
+		const source = (raw as string).trim()
+		if (source.length == 0) return null
+		try {
+			data = JSON.parse(source)
+		} catch (_ : any) {
+			return null
+		}
+	}
+	if (data == null || typeof data != 'object') return null
+	const ticket = typeof data.ticket == 'string' ? (data.ticket as string).trim() : ''
+	const expiresAtMs = typeof data.expiresAtMs == 'number' && Number.isFinite(data.expiresAtMs as number)
+		? data.expiresAtMs as number
+		: 0
+	if (ticket.length == 0 || expiresAtMs <= 0) return null
+	return { ticket, expiresAtMs }
+}
+
+const readStoredSession = () : CachedWechatSession | null => {
+	try {
+		return parseStoredSession(getStorageSync(STORAGE_WX_SESSION_KEY, null))
+	} catch (_ : any) {
+		return null
+	}
+}
+
+const saveSession = (session : CachedWechatSession) => {
+	memorySession = session
+	try {
+		setStorageSync(STORAGE_WX_SESSION_KEY, JSON.stringify({
+			ticket: session.ticket,
+			expiresAtMs: session.expiresAtMs
+		}))
+	} catch (_ : any) { }
+}
+
+export const clearWechatTicket = () => {
+	memorySession = null
+	try {
+		removeStorageSync(STORAGE_WX_SESSION_KEY)
+	} catch (_ : any) { }
+}
+
+const requestWechatLoginCode = () : Promise<string> => {
+	// #ifdef MP-WEIXIN
+	return new Promise<string>((resolve, reject) => {
+		uni.login({
+			success: (res) => {
+				const code = res != null && typeof res.code == 'string' ? (res.code as string).trim() : ''
+				if (code.length == 0) {
+					reject(new Error('微信登录凭证获取失败，请稍后重试'))
+					return
+				}
+				resolve(code)
+			},
+			fail: (err) => {
+				reject(err != null ? err : new Error('微信登录失败，请稍后重试'))
+			}
+		})
+	})
+	// #endif
+	// #ifndef MP-WEIXIN
+	return Promise.reject(new WechatPlatformError(NON_WECHAT_PLATFORM_MESSAGE))
+	// #endif
+}
+
+const runRefresh = async () : Promise<string> => {
+	const code = await requestWechatLoginCode()
+	const res : any = await createWechatSession(code)
+	const ticket = res != null && typeof res.ticket == 'string' ? (res.ticket as string).trim() : ''
+	const expiresAtMs = res != null ? parseExpiresAtMs(res.expiresAt) : 0
+	if (ticket.length == 0 || expiresAtMs <= Date.now()) {
+		throw new Error('会话凭证响应异常，请稍后重试')
+	}
+	saveSession({ ticket, expiresAtMs })
+	return ticket
+}
+
+const refreshWechatTicket = () : Promise<string> => {
+	if (inflightRequest != null) {
+		return inflightRequest!
+	}
+	let currentTask : Promise<string> | null = null
+	currentTask = runRefresh().finally(() => {
+		if (inflightRequest == currentTask) {
+			inflightRequest = null
+		}
+	})
+	inflightRequest = currentTask
+	return currentTask!
+}
+
+export const getWechatTicket = (forceRefresh : boolean = false) : Promise<string> => {
+	if (!forceRefresh) {
+		if (isSessionValid(memorySession)) {
+			return Promise.resolve(memorySession!.ticket)
+		}
+		const stored = readStoredSession()
+		if (isSessionValid(stored)) {
+			memorySession = stored
+			return Promise.resolve(stored!.ticket)
+		}
+	} else {
+		clearWechatTicket()
+	}
+	return refreshWechatTicket()
+}
+
+export const warmWechatSession = () => {
+	// #ifdef MP-WEIXIN
+	getWechatTicket(false).catch(() => { })
+	// #endif
+}
+
+const isInvalidWechatTicketError = (error : any) : boolean => {
+	if (error == null || typeof error != 'object') return false
+	const statusCode = typeof error.statusCode == 'number' ? error.statusCode as number : 0
+	const errorCode = typeof error.errorCode == 'string' ? error.errorCode as string : ''
+	return statusCode == 401 && errorCode == 'INVALID_WX_TICKET'
+}
+
+export const withWechatTicket = async <T>(runner : (ticket : string) => Promise<T>) : Promise<T> => {
+	const ticket = await getWechatTicket(false)
+	try {
+		return await runner(ticket)
+	} catch (error : any) {
+		if (!isInvalidWechatTicketError(error)) {
+			throw error
+		}
+		const currentTicket = memorySession != null && isSessionValid(memorySession) ? memorySession!.ticket : ''
+		const freshTicket = currentTicket.length > 0 && currentTicket != ticket
+			? currentTicket
+			: await getWechatTicket(true)
+		return await runner(freshTicket)
+	}
+}

@@ -8,11 +8,17 @@
 		flushAnalyticsEvents,
 		trackVisit
 	} from '@/utils/analytics'
+	// #ifdef MP-WEIXIN
+	import { warmWechatSession } from '@/utils/wechat-session'
+	// #endif
 	import { toast } from '@/utils/toast'
 
 	// lifecycle
 	onLaunch(() => {
 		ensureVisitorId()
+		// #ifdef MP-WEIXIN
+		warmWechatSession()
+		// #endif
 		initCatalogFromStorage().then(() => {
 			syncRemoteCatalog()
 		})

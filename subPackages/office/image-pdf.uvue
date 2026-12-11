@@ -23,7 +23,7 @@
 				<text class="empty-label">{{ checkProgress.length > 0 ? checkProgress : '选择 JPG、PNG 图片，每张生成一页' }}</text>
 			</view>
 			<text v-if="files.length > 0 && checkProgress.length > 0" class="document-help">{{ checkProgress }}</text>
-			<text class="document-help">拖动缩略图调整图片顺序，点击右上角移除；所选图片先经拾序自有服务安全检测（完成后即清除临时文件），PDF 在本机合成</text>
+			<text class="document-help">拖动缩略图调整图片顺序，点击右上角移除；所选图片先临时上传完成安全检测（完成后即清除临时文件），PDF 在本机合成</text>
 			<view class="document-outline-button mt-[20rpx]" @click="selectFiles(true)">
 				<UniIcons type="plusempty" size="34rpx" color="#277ab8" />
 				<text class="outline-label">{{ busy ? (checkProgress.length > 0 ? checkProgress : '处理中…') : '继续选择图片' }}</text>

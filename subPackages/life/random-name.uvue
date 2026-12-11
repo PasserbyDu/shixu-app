@@ -83,8 +83,10 @@
 		<template #popup>
 			<app-dialog
 				ref="importPopup"
+				@close="resetImport"
 				title="粘贴姓名，一键识别"
-				:confirm-text="'导入 ' + preview.names.length + ' 个姓名'"
+				:confirm-text="checkingImport ? '安全检测中…' : '导入 ' + preview.names.length + ' 个姓名'"
+				:confirm-disabled="checkingImport"
 				@confirm="applyImport"
 				:error="preview.error.length > 0 ? preview.error : importError"
 			>
@@ -170,6 +172,7 @@
 		NameSpherePoint, NameSphereTag, NAME_SPHERE_PREVIEW_LIMIT,
 		createNameSphere, createNameSphereStars, projectNameSphere, nameSphereTarget
 	} from '@/subPackages/life/utils/name-sphere.uts';
+	import { ensureTextSafe } from '@/utils/content-security';
 	import { recordToolUsage } from '@/utils/tool-usage';
 	import { toast } from '@/utils/toast';
 	// data
@@ -196,9 +199,11 @@
 	const draft = ref(''),
 		mergeDuplicates = ref(true),
 		appendMode = ref(false),
-		importError = ref('');
+		importError = ref(''),
+		checkingImport = ref(false);
 	let spinTimer = -1,
 		finishTimer = -1,
+		importCheckSerial = 0,
 		disposed = false;
 	// computed
 	const remaining = computed((): number => state.value.names.length - state.value.called.length);
@@ -266,44 +271,70 @@
 		importError.value = '';
 		importPopup.value?.open();
 	};
+	const resetImport = () => {
+		uni.hideKeyboard();
+		importCheckSerial++;
+		checkingImport.value = false;
+		importError.value = '';
+	};
 	const closeImport = () => {
 		uni.hideKeyboard();
 		importPopup.value?.close();
 	};
 	const closeResult = () => resultPopup.value?.close();
-	const pasteNames = () => uni.getClipboardData({
-		success: result => {
-			if (!disposed) draft.value = result.data;
-		},
-		fail: () => toast('读取剪贴板失败，可手动粘贴')
-	});
-	const applyImport = () => {
-		if (drawing.value || !ready.value) return;
+	const pasteNames = () => {
+		if (checkingImport.value) return;
+		uni.getClipboardData({
+			success: result => {
+				if (!disposed) draft.value = result.data;
+			},
+			fail: () => toast('读取剪贴板失败，可手动粘贴')
+		});
+	};
+	const applyImport = async () => {
+		if (drawing.value || !ready.value || checkingImport.value) return;
 		const value = preview.value;
 		if (value.error.length > 0 || value.names.length == 0) {
 			importError.value = value.error.length > 0 ? value.error : '未识别到姓名，请检查分隔符';
 			return;
 		}
+		const isAppend = appendMode.value;
 		let incoming = value.names;
-		if (appendMode.value && mergeDuplicates.value) incoming = incoming.filter((name: string): boolean => !state.value.names.includes(name));
-		if (appendMode.value && incoming.length == 0) {
+		if (isAppend && mergeDuplicates.value) incoming = incoming.filter((name: string): boolean => !state.value.names.includes(name));
+		if (isAppend && incoming.length == 0) {
 			importError.value = '这些姓名已在当前名单中';
 			return;
 		}
-		if ((appendMode.value ? state.value.names.length : 0) + incoming.length > 500) {
+		if ((isAppend ? state.value.names.length : 0) + incoming.length > 500) {
 			importError.value = '合并后超过500项，请减少姓名';
 			return;
 		}
-		const hadNames = state.value.names.length > 0;
-		state.value.names = appendMode.value ? state.value.names.concat(incoming) : incoming.slice();
-		if (!appendMode.value) {
-			state.value.called = [];
-			state.value.round = hadNames ? Math.min(999999, state.value.round + 1) : 1;
+		const checkedNames = incoming.slice();
+		importError.value = '';
+		checkingImport.value = true;
+		const currentSerial = ++importCheckSerial;
+		try {
+			await ensureTextSafe([checkedNames.join('\n')]);
+			if (disposed || currentSerial != importCheckSerial) return;
+			if ((isAppend ? state.value.names.length : 0) + checkedNames.length > 500) {
+				importError.value = '合并后超过500项，请减少姓名';
+				return;
+			}
+			const hadNames = state.value.names.length > 0;
+			state.value.names = isAppend ? state.value.names.concat(checkedNames) : checkedNames;
+			if (!isAppend) {
+				state.value.called = [];
+				state.value.round = hadNames ? Math.min(999999, state.value.round + 1) : 1;
+			}
+			winners.value = [];
+			prepareSphere();
+			persist();
+			closeImport();
+		} catch (exception) {
+			if (!disposed && currentSerial == importCheckSerial) importError.value = (exception as Error).message;
+		} finally {
+			if (!disposed && currentSerial == importCheckSerial) checkingImport.value = false;
 		}
-		winners.value = [];
-		prepareSphere();
-		persist();
-		closeImport();
 	};
 	const changeRepeat = (event: UniSwitchChangeEvent) => {
 		if (drawing.value || !ready.value) return;
@@ -385,6 +416,7 @@
 	onHide(() => stopDrawing());
 	onUnload(() => {
 		disposed = true;
+		importCheckSerial++;
 		stopDrawing();
 		archive.dispose();
 	});

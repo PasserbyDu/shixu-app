@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { onLoad, onUnload } from '@dcloudio/uni-app'
 import { LocalMediaFile, chooseLocalImages, localOperationError } from '@/utils/local-media'
+import { CONTENT_VIOLATION_MESSAGE } from '@/utils/content-security'
 import {
 	createImageSecurityChecker,
 	isRetryableImageCheckError
@@ -65,9 +66,8 @@ export const usePdfWorkspace = (toolId : string) => {
 				files.value = baseList.concat(batchResult.passed)
 			}
 			if (batchResult.rejectedNames.length > 0) {
-				const msg = '未通过安全检测已拦截：' + batchResult.rejectedNames.join('、')
-				errorText.value = msg
-				toast(msg)
+				errorText.value = CONTENT_VIOLATION_MESSAGE
+				toast(CONTENT_VIOLATION_MESSAGE)
 			}
 		} catch (error) {
 			if (disposed || currentSerial != selectionSerial) return
